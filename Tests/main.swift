@@ -47,4 +47,15 @@ precondition(!o.rt && !o.gi && !o.shadows)
 config.kind = .observatory
 let scene = config.generate(.zero,edits:[:])
 precondition(scene[Cell(2,32,1)] == .water && scene[Cell(1,36,9)] == .lamp)
+for count in [0,1,21,22,200,65536] {
+    let bad = try? Pack(data:Data(repeating:255,count:count))
+    precondition(bad == nil)
+}
+if CommandLine.arguments.count == 3 {
+    let pack = try Pack(data:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[1])))
+    precondition(pack.images.count == 2 && pack.extent == 16)
+    let bad = try? Pack(data:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2])))
+    precondition(bad == nil)
+}
+print("PASS pack parsing and rejection")
 print("PASS terrain, apron, meshing, movement, collision, editing, recovery, options and scene")

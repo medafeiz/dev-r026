@@ -31,7 +31,8 @@ jobs:
       - name: Test portable game systems
         run: |
           xcrun swiftc -O App/Core/*.swift Tests/main.swift -o "$RUNNER_TEMP/core"
-          "$RUNNER_TEMP/core"
+          python3 Tests/fixtures.py "$RUNNER_TEMP"
+          "$RUNNER_TEMP/core" "$RUNNER_TEMP/good.mcpack" "$RUNNER_TEMP/bad.mcpack"
       - name: Generate and build Release
         run: |
           set -eo pipefail

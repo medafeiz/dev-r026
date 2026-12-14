@@ -1,0 +1,182 @@
+import MetalKit
+import simd
+
+struct RenderFailure: LocalizedError {
+    var errorDescription: String?
+    init(_ reason: String) { errorDescription = reason }
+}
+func checked<T>(_ value: T?,_ reason: String = "GPU memory allocation failed") throws -> T {
+    guard let value else { throw RenderFailure(reason) }
+    return value
+}
+
+final class Batch {
+    let vertices: MTLBuffer
+    let count: Int
+    var blas: MTLAccelerationStructure?
+    init(_ d: MTLDevice, _ data: [V4]) throws {
+        count = data.count
+        vertices = try checked(d.makeBuffer(bytes:data,length:data.count*16,options:.storageModeShared))
+    }
+}
+
+final class Geometry {
+    var meshes: [Tile:Batch] = [:]
+    var scene: MTLAccelerationStructure?
+    var invalid = true
+    var bytes: Int { meshes.values.reduce(0) { $0+$1.vertices.length+($1.blas?.size ?? 0) } }
+    let device: MTLDevice
+    init(_ d: MTLDevice) { device = d }
+    func ingest(_ world: World) -> Bool {
+        let count = meshes.count
+        meshes = meshes.filter { world.chunks[$0.key] != nil }
+        if count != meshes.count { invalid = true }
+        if !world.ready.isEmpty {
+            let (key,data) = world.ready[0]
+            if data.isEmpty { meshes[key] = nil }
+            else {
+                guard bytes + data.count*16 < 192*1024*1024, let m = try? Batch(device,data) else { return false }
+                meshes[key] = m
+            }
+            world.ready.removeFirst()
+            invalid = true
+        }
+        return true
+    }
+    private func build(_ descriptor: MTLAccelerationStructureDescriptor,
+                       _ cb: MTLCommandBuffer) throws -> MTLAccelerationStructure {
+        let sizes = device.accelerationStructureSizes(descriptor:descriptor)
+        guard bytes+sizes.accelerationStructureSize < 228*1024*1024,
+              sizes.buildScratchBufferSize < 64*1024*1024 else { throw RenderFailure("Ray geometry limit") }
+        let target = try checked(device.makeAccelerationStructure(size:sizes.accelerationStructureSize))
+        let scratch = try checked(device.makeBuffer(length:max(256,sizes.buildScratchBufferSize),options:.storageModePrivate))
+        let encoder = try checked(cb.makeAccelerationStructureCommandEncoder())
+        encoder.build(accelerationStructure:target,descriptor:descriptor,scratchBuffer:scratch,scratchBufferOffset:0)
+        encoder.endEncoding()
+        return target
+    }
+    func update(_ cb: MTLCommandBuffer, enabled: Bool) throws -> Bool {
+        guard enabled else {
+            scene = nil
+            for m in meshes.values { m.blas = nil }
+            invalid = false
+            return false
+        }
+        if scene != nil && !invalid { return true }
+        scene = nil
+        var built = 0
+        for mesh in meshes.values where mesh.blas == nil {
+            guard built < 2 else { return false }
+            let g = MTLAccelerationStructureTriangleGeometryDescriptor()
+            g.vertexBuffer = mesh.vertices
+            g.vertexFormat = .float3
+            g.vertexStride = 16
+            g.triangleCount = mesh.count/3
+            g.isOpaque = true
+            g.primitiveDataBuffer = mesh.vertices
+            g.primitiveDataBufferOffset = 12
+            g.primitiveDataStride = 48
+            g.primitiveDataElementSize = 4
+            let desc = MTLPrimitiveAccelerationStructureDescriptor()
+            desc.geometryDescriptors = [g]
+            mesh.blas = try build(desc,cb)
+            built += 1
+        }
+        invalid = false
+        let list = meshes.values.compactMap(\.blas)
+        if list.isEmpty { return false }
+        // MTLAccelerationStructureInstanceDescriptor uses a packed 4x3 affine transform.
+        var instances = [MTLAccelerationStructureInstanceDescriptor]()
+        for i in list.indices {
+            var item = MTLAccelerationStructureInstanceDescriptor()
+            item.transformationMatrix = MTLPackedFloat4x3(columns:(
+                MTLPackedFloat3Make(1,0,0),MTLPackedFloat3Make(0,1,0),
+                MTLPackedFloat3Make(0,0,1),MTLPackedFloat3Make(0,0,0)))
+            item.options = .opaque
+            item.mask = 255
+            item.accelerationStructureIndex = UInt32(i)
+            instances.append(item)
+        }
+        let top = MTLInstanceAccelerationStructureDescriptor()
+        top.instanceCount = list.count
+        top.instancedAccelerationStructures = list
+        let size = instances.count*MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride
+        top.instanceDescriptorBuffer = try checked(device.makeBuffer(bytes:instances,length:size,options:.storageModeShared))
+        scene = try build(top,cb)
+        return true
+    }
+
+    func draw(_ enc: MTLRenderCommandEncoder, matrix: simd_float4x4, player: Player, camera: V3) {
+        var m = matrix
+        enc.setVertexBytes(&m,length:64,index:1)
+        for mesh in meshes.values {
+            enc.setVertexBuffer(mesh.vertices,offset:0,index:0)
+            enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:mesh.count)
+        }
+        guard player.third, simd_distance(camera,player.eyes)>0.64 else { return }
+        // A small clay explorer, built from the same block palette.
+        func box(_ anchor: V3, _ span: V3, _ material: Block) {
+            var points = [V4]()
+            for face in 0..<6 {
+                let axis = face/2, u = (axis+1)%3, v = (axis+2)%3
+                var a = anchor-span/2
+                if face%2 == 0 { a[axis] += span[axis] }
+                var x = V3.zero, y = V3.zero
+                x[u] = span[u]; y[v] = span[v]
+                for p in [a,a+x,a+x+y,a+x+y,a+y,a] {
+                    points.append(V4(player.position+p,Float(8192+Int(material.rawValue)*8+face)))
+                }
+            }
+            enc.setVertexBytes(points,length:points.count*16,index:0)
+            enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:points.count)
+        }
+        box(V3(0,player.height-0.24,0),V3(0.48,0.48,0.48),.copper)
+        box(V3(0,player.height-0.77,0),V3(0.55,0.6,0.38),.azure)
+        for sign: Float in [-1,1] {
+            box(V3(0.135*sign,0.34,0),V3(0.215,0.68,0.28),.obsidian)
+            box(V3(0.36*sign,player.height-0.82,0),V3(0.16,0.6,0.18),.coral)
+        }
+    }
+}
+
+func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue) throws -> MTLTexture {
+    let size = pack.extent
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:size,height:size,mipmapped:true)
+    desc.textureType = .type2DArray
+    desc.arrayLength = Block.allCases.count*3
+    desc.usage = .shaderRead
+    desc.storageMode = .shared
+    let result = try checked(device.makeTexture(descriptor:desc))
+    for b in Block.allCases {
+        let key = Int(b.rawValue)
+        var slices = [[UInt8]](repeating:[],count:3)
+        let base = b.base
+        for y in 0..<size {
+            for x in 0..<size {
+                let u = x*16/size, v = y*16/size
+                let noise = ((u*17+v*127+key*43) ^ (u*v*13+v*v*5))%29-14
+                let vein = b == .bark && u%4==1 || b == .tile && (u==0 || v==0)
+                let delta = (b.medium || b == .mirror) ? 0 : noise - (vein ? 30 : 0)
+                let color: [UInt8] = [base.x,base.y,base.z].map { UInt8(clamping:Int($0*255)+delta) }
+                let alpha: UInt8 = b == .water ? 34 : b.medium ? 12 : 255
+                let mer: [UInt8] = [b == .mirror || b == .copper ? 255 : 0,b == .lamp ? 255 : 0,
+                                    b == .mirror ? 12 : b.medium ? 30 : b == .copper ? 73 : 211,255]
+                slices[0] += pack.images[key*4]?.at(x,y,size) ?? (color+[alpha])
+                slices[1] += pack.images[key*4+1]?.at(x,y,size) ?? mer
+                var normal = pack.images[key*4+2]?.at(x,y,size) ?? [128,128,255,128]
+                normal[3] = pack.images[key*4+3]?.at(x,y,size)[0] ?? UInt8(clamping:128+delta)
+                slices[2] += normal
+            }
+        }
+        for layer in 0..<3 {
+            slices[layer].withUnsafeBytes {
+                result.replace(region:MTLRegionMake2D(0,0,size,size),mipmapLevel:0,slice:key*3+layer,
+                    withBytes:$0.baseAddress!,bytesPerRow:size*4,bytesPerImage:size*size*4)
+            }
+        }
+    }
+    let cmd = try checked(queue.makeCommandBuffer()), encoder = try checked(cmd.makeBlitCommandEncoder())
+    encoder.generateMipmaps(for:result)
+    encoder.endEncoding(); cmd.commit()
+    return result
+}
