@@ -1,57 +1,57 @@
-name: MedalightRT IPA Build
-
+name: MedalightRT device
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-
+    branches: [medalightRT-phase1]
+permissions:
+  contents: read
 jobs:
   build:
-    runs-on: macos-15
-
+    runs-on: macos-26
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Build for iOS Device
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check Apple toolchain
         run: |
-          xcodebuild \
-            -project MedalightRT.xcodeproj \
-            -scheme MedalightRT \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build
-
-      - name: Package unsigned IPA
+          set -eo pipefail
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          xcrun swiftc --version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "$sdk"
+          grep -hE '^(@property|[-+] \()' "$sdk"/System/Library/Frameworks/MetalFX.framework/Headers/*.h | sort -u
+          if ! xcrun --sdk iphoneos metal -v; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun --sdk iphoneos metal -v
+          command -v xcodegen || brew install xcodegen
+          xcodegen --version
+      - name: Generate and build Release
         run: |
-          APP_PATH="build/DerivedData/Build/Products/Debug-iphoneos/MedalightRT.app"
-
-          test -d "$APP_PATH"
-
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/
-
-          ditto -c -k --sequesterRsrc --keepParent Payload MedalightRT.zip
-          mv MedalightRT.zip MedalightRT.ipa
-
-      - name: Verify IPA
-        run: |
-          test -f MedalightRT.ipa
-          unzip -l MedalightRT.ipa
-
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+          set -eo pipefail
+          mkdir -p Config
+          xcodegen generate
+          plutil -lint Config/Info.plist
+          xcodebuild -list -project MedalightRT.xcodeproj
+          xcodebuild -project MedalightRT.xcodeproj -scheme MedalightRT \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log
+      - name: Validate unsigned device package
+        run: bash Scripts/package.sh
+      - uses: actions/upload-artifact@v4
         with:
           name: MedalightRT-IPA
           path: MedalightRT.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Diagnostics
+          path: |
+            build.log
+            Config/Info.plist
+            validation.log

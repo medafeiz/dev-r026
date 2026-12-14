@@ -1,0 +1,11 @@
+*.xcodeproj/
+Config/Info.plist
+.DS_Store
+build/
+Payload/
+*.ipa
+*.mcpack
+*.p12
+*.mobileprovision
+*.xcuserstate
+DerivedData/
