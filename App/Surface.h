@@ -26,38 +26,38 @@ struct Atlas {
     sampler smp;
 };
 constant float pi = 3.14159265f;
-float peak(float3 c) { return max(c.r,max(c.g,c.b)); }
-float rnd(thread uint &s) {
+static inline float peak(float3 c) { return max(c.r,max(c.g,c.b)); }
+static inline float rnd(thread uint &s) {
     s = 1664525u*s+1013904223u;
     uint x = ((s >> ((s >> 28u)+4u)) ^ s)*277803737u;
     return float((x >> 22u)^x)*2.3283064e-10f;
 }
-float3 direction(float3 n,float cosine,float angle) {
+static inline float3 direction(float3 n,float cosine,float angle) {
     float3 a = normalize(cross(abs(n.y)<0.99f ? float3(0,1,0) : float3(1,0,0),n));
     return cosine*n + sqrt(saturate(1-cosine*cosine))*(a*cos(angle)+cross(n,a)*sin(angle));
 }
-float2 ndc(float2 uv) { return uv*float2(2,-2)+float2(-1,1); }
-float2 project(float4 p) { return p.xy/p.w*float2(0.5,-0.5)+0.5; }
-float3 reconstruct(float2 uv, float z, constant Frame &f) {
+static inline float2 ndc(float2 uv) { return uv*float2(2,-2)+float2(-1,1); }
+static inline float2 project(float4 p) { return p.xy/p.w*float2(0.5,-0.5)+0.5; }
+static inline float3 reconstruct(float2 uv, float z, constant Frame &f) {
     float4 w = f.inverseClip*float4(ndc(uv),z,1);
     return w.xyz/w.w;
 }
-float3 normalFor(uint code) {
+static inline float3 normalFor(uint code) {
     float3 n=0;
     n[(code&7u)/2u]=(code&1u) ? -1.f : 1.f;
     return n;
 }
-bool clearBlock(uint m) { return m>=10 && m<=12; }
-float ior(uint m) { return m==10 ? 1.333 : m==11 ? 1.51 : m==12 ? 1.62 : 1; }
-float3 absorption(uint m) {
+static inline bool clearBlock(uint m) { return m>=10 && m<=12; }
+static inline float ior(uint m) { return m==10 ? 1.333 : m==11 ? 1.51 : m==12 ? 1.62 : 1; }
+static inline float3 absorption(uint m) {
     return m==10 ? float3(0.27,0.085,0.038) : m==12 ? float3(0.04,0.45,1.42) :
            m==11 ? float3(0.055,0.018,0.012) : float3(0);
 }
-float3 haze(float3 color,uint m,float d) {
+static inline float3 haze(float3 color,uint m,float d) {
     float3 transmission=exp(-absorption(m)*d);
     return color*transmission + (m==10 ? float3(0.018,0.15,0.19)*(1-transmission) : float3(0));
 }
-Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f) {
+static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f) {
     uint id=(h.code>>3u)&31u;
     float3 axis=normalFor(h.code);
     float3 n=dot(axis,outgoing)>0 ? axis : -axis;
@@ -82,15 +82,15 @@ Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f) {
     }
     return {h.p,n,axis,pow(base.rgb,float3(2.2)),max(0.04f,mer.b),mer.r,mer.g*6,base.a,id,(h.code>>8u)&31u};
 }
-float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
-float3 f0(Surface s) {
+static inline float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
+static inline float3 f0(Surface s) {
     float i=ior(s.id);
     float r=(i-1)/(i+1);
     return mix(float3(clearBlock(s.id) ? r*r : 0.04f),s.color,s.metalness);
 }
-float smith(float nv,float a2) { return 2*nv/max(0.0001f,nv+sqrt(a2+(1-a2)*nv*nv)); }
-float3 diffuse(Surface s) { return s.color*(1-s.metalness)*(clearBlock(s.id) ? s.opacity : 1.f); }
-float3 brdf(Surface s,float3 wo,float3 wi) {
+static inline float smith(float nv,float a2) { return 2*nv/max(0.0001f,nv+sqrt(a2+(1-a2)*nv*nv)); }
+static inline float3 diffuse(Surface s) { return s.color*(1-s.metalness)*(clearBlock(s.id) ? s.opacity : 1.f); }
+static inline float3 brdf(Surface s,float3 wo,float3 wi) {
     float3 h=normalize(wo+wi);
     float nl=saturate(dot(s.n,wi)), nv=max(0.001f,dot(s.n,wo)), nh=saturate(dot(s.n,h));
     float a2=powr(s.rough,4.f);
@@ -99,15 +99,15 @@ float3 brdf(Surface s,float3 wo,float3 wi) {
     float3 F=fresnel(f0(s),dot(wo,h));
     return (1-F)*diffuse(s)*(nl/pi)+F*D*smith(nv,a2)*smith(nl,a2)/(4*nv);
 }
-float3 sunlight(constant Frame &f) {
+static inline float3 sunlight(constant Frame &f) {
     return mix(float3(1,0.46,0.22),float3(1,0.94,0.81),smoothstep(0.f,0.42f,f.sun.y))*f.sun.w;
 }
-float hashCloud(float3 p) {
+static inline float hashCloud(float3 p) {
     float3 q=fract(p*float3(0.1031,0.11369,0.13787));
     q+=dot(q,q.yzx+19.19);
     return fract((q.x+q.y)*q.z);
 }
-float3 skyLight(float3 d,constant Frame &f,bool disc) {
+static inline float3 skyLight(float3 d,constant Frame &f,bool disc) {
     float t=powr(saturate(d.y+0.015),0.42f);
     float3 color=mix(float3(0.71,0.82,0.97),float3(0.095,0.35,0.83),t)*f.sky.w;
     float mu=saturate(dot(d,f.sun.xyz));
@@ -131,14 +131,14 @@ float3 skyLight(float3 d,constant Frame &f,bool disc) {
     }
     return color;
 }
-float visibilityMap(float3 p,depth2d<float> shadow,constant Frame &f) {
+static inline float visibilityMap(float3 p,depth2d<float> shadow,constant Frame &f) {
     float4 q=f.lightClip*float4(p,1);
     float2 uv=project(q);
     if(any(uv<0)||any(uv>1)||q.z>1||q.z<0) return 1;
     constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
     return shadow.sample_compare(cmp,uv,q.z-0.001,level(0));
 }
-float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<float> shadow) {
+static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<float> shadow) {
     float3 air=skyLight(d,f,false);
     float amount=smoothstep(f.medium.w*0.63,f.medium.w,h.t);
     if(f.sky.y>0) {
