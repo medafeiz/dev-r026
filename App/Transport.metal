@@ -1,0 +1,226 @@
+#include "Surface.h"
+#include <metal_raytracing>
+using namespace raytracing;
+using Scene = instance_acceleration_structure;
+
+Hit trace(Scene scene,float3 p,float3 d,float reach) {
+    ray r;
+    r.origin=p;
+    r.direction=d;
+    r.min_distance=0.003;
+    r.max_distance=reach;
+    intersector<triangle_data,instancing> query;
+    query.assume_geometry_type(geometry_type::triangle);
+    query.accept_any_intersection(false);
+    auto hit=query.intersect(r,scene,255);
+    if(hit.type==intersection_type::none) return {p+d*reach,0,reach};
+    return {p+d*hit.distance,uint(*(const device float*)hit.primitive_data),hit.distance};
+}
+
+float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f) {
+    float3 result=1;
+    float remaining=f.effects.y;
+    uint inside=0;
+    for(int i=0;i<8 && remaining>0.004;i++) {
+        Hit h=trace(scene,p,d,remaining);
+        if(!h.code) return result;
+        if(f.effects.w==0) return 0;
+        Surface s=material(h,-d,atlas,f);
+        if(!clearBlock(s.id) && s.opacity>0.99) return 0;
+        result*=exp(-absorption(inside)*h.t);
+        result*=mix(float3(1),s.color,0.35f)*(1-s.opacity);
+        inside=dot(s.axis,d)<0 ? s.id : s.outside;
+        remaining-=h.t;
+        p=h.p;
+    }
+    return result;
+}
+
+float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+                constant Frame &f,thread uint &seed,bool primary) {
+    float3 c=s.color*s.glow;
+    if(f.effects.x==0) {
+        return c+brdf(s,wo,f.sun.xyz)*sunlight(f)*visibilityMap(s.p,shadow,f);
+    }
+    int count=primary ? int(f.effects.x) : 1;
+    float3 sum=0;
+    for(int j=0;j<count;j++) {
+        float a=rnd(seed), b=rnd(seed);
+        float3 wi=direction(f.sun.xyz,mix(1.f,cos(f.effects.z),a),2*pi*b);
+        if(dot(wi,s.n)>0)
+            sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f);
+    }
+    return c+sunlight(f)*sum/float(count);
+}
+
+float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+                constant Frame &f,thread uint &seed) {
+    float3 throughput=1, sum=0;
+    for(int bounce=0;bounce<int(f.gi.x);bounce++) {
+        float a=rnd(seed), b=rnd(seed);
+        float3 wi=direction(s.n,sqrt(a),2*pi*b);
+        // Cosine-weighted PDF cancels Lambert's cosine/pi term.
+        throughput*=diffuse(s)*(1-fresnel(f0(s),dot(wo,normalize(wi+wo))));
+        if(peak(throughput)<0.0001) break;
+        if(bounce>=2) {
+            float survival=clamp(peak(throughput),0.1f,0.95f);
+            if(rnd(seed)>survival) break;
+            throughput/=survival;
+        }
+        Hit h=trace(scene,s.p,wi,f.gi.w);
+        if(!h.code) { sum+=throughput*skyLight(wi,f,false); break; }
+        wo=-wi;
+        s=material(h,wo,atlas,f);
+        sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false);
+    }
+    return sum*f.limits.x;
+}
+
+float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+              constant Frame &f,thread uint &seed) {
+    float3 throughput=1, sum=0;
+    for(int bounce=0;bounce<int(f.spec.x) && s.rough<=f.limits.y;bounce++) {
+        float a=rnd(seed), b=rnd(seed);
+        float a2=powr(s.rough,4.f);
+        float3 h=direction(s.n,sqrt((1-a)/(1+(a2-1)*a)),2*pi*b);
+        float3 wi=reflect(-wo,h);
+        float nv=dot(s.n,wo),nl=dot(s.n,wi),vh=dot(wo,h);
+        if(nv<=0 || nl<=0 || vh<=0) break;
+        // GGX half-vector PDF, including the reflection Jacobian.
+        throughput*=fresnel(f0(s),vh)*smith(nv,a2)*smith(nl,a2)*vh/max(1e-5f,nv*dot(s.n,h));
+        Hit hit=trace(scene,s.p,wi,f.spec.w);
+        if(!hit.code) { sum+=throughput*skyLight(wi,f,false); break; }
+        wo=-wi;
+        s=material(hit,wo,atlas,f);
+        sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false);
+    }
+    return sum;
+}
+
+float3 crossInterface(Surface s,float3 d,thread uint &m,thread float3 &weight) {
+    uint next=dot(d,s.axis)<0 ? s.id : s.outside;
+    float a=ior(m), b=ior(next);
+    float3 t=refract(d,s.n,a/b);
+    if(dot(t,t)<0.001) return reflect(d,s.n);
+    float r=(a-b)/(a+b);
+    weight*=(1-fresnel(float3(r*r),-dot(s.n,d)))*(1-s.opacity);
+    m=next;
+    return normalize(t);
+}
+
+// A local light-space photon pass. Deposit refracted sunlight on receivers only.
+uint photonIndex(float3 p,constant Frame &f) {
+    int2 q=int2(floor((p.xz-f.eye.xz)*8))+256;
+    return any(q<0)||any(q>=512) ? 262144u : uint(q.y*512+q.x);
+}
+kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
+                    device atomic_uint *map [[buffer(2)]],texture2d_array<float> tex [[texture(0)]],
+                    sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
+    if(f.sun.y<0.1) return;
+    Atlas atlas={tex,smp};
+    uint seed=tid.x+tid.y*512+uint(f.params.x)*101u;
+    float2 offset=(float2(tid)+float2(rnd(seed),0.5)-256)/8;
+    float3 p=f.eye.xyz+float3(offset.x,0,offset.y)+f.sun.xyz*64;
+    float3 d=-f.sun.xyz, weight=1;
+    uint m=0;
+    for(int i=0;i<=int(f.limits.z);i++) {
+        Hit h=trace(scene,p,d,126);
+        if(!h.code) return;
+        weight*=exp(-absorption(m)*h.t);
+        Surface s=material(h,-d,atlas,f);
+        if(!clearBlock(s.id)) {
+            uint k=photonIndex(h.p,f);
+            if(i>0 && k<262144 && s.n.y>0.5)
+                atomic_fetch_add_explicit(map+k,uint(256*peak(weight)),memory_order_relaxed);
+            return;
+        }
+        d=crossInterface(s,d,m,weight); p=h.p;
+    }
+}
+float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
+               device atomic_uint *map,constant Frame &f,thread uint &seed) {
+    uint m=uint(f.medium.z);
+    float3 weight=1, sum=0;
+    for(int i=0;i<int(f.limits.z);i++) {
+        d=crossInterface(s,d,m,weight);
+        Hit hit=trace(scene,s.p,d,f.medium.w);
+        sum+=weight*haze(float3(0),m,hit.t);
+        weight*=exp(-absorption(m)*hit.t);
+        if(!hit.code) return sum+weight*skyLight(d,f,true);
+        s=material(hit,-d,atlas,f);
+        if(!clearBlock(s.id)) {
+            float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false);
+            if(f.gi.x>0) base+=indirect(s,-d,scene,atlas,shadow,f,seed);
+            else base+=diffuse(s)*f.sky.w*0.2;
+            if(f.limits.w==1 && m==10)
+                base*=1+0.28*sin(7*s.p.x+f.sky.z)*cos(10*s.p.z-f.sky.z);
+            if(f.limits.w==2) {
+                uint k=photonIndex(s.p,f);
+                if(k<262144 && s.n.y>0.5) {
+                    float flux=float(atomic_load_explicit(map+k,memory_order_relaxed))/256;
+                    // Add only the focused excess over the straight shadow estimate.
+                    base+=diffuse(s)*sunlight(f)*max(0.f,flux-1)*f.sun.y/pi;
+                }
+            }
+            return sum+weight*base;
+        }
+    }
+    return sum;
+}
+
+int budget(float4 config,uint2 tid,constant Frame &f) {
+    if(config.x==0) return 0;
+    uint div=uint(config.z), frame=uint(f.params.x);
+    if(any(tid%div!=uint2(div/2))) return 0;
+    uint period=uint(max(1.f,1/config.y));
+    if(((tid.x/div+3*(tid.y/div)+frame)%period)!=0) return 0;
+    return int(max(1.f,config.y));
+}
+kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
+                     device atomic_uint *map [[buffer(2)]],
+                     texture2d_array<float> tex [[texture(0)]], depth2d<float> depth [[texture(1)]],
+                     texture2d<float,access::read> codes [[texture(2)]],depth2d<float> shadow [[texture(3)]],
+                     texture2d<float,access::write> raw [[texture(4)]],texture2d<float,access::write> gi [[texture(5)]],
+                     texture2d<float,access::write> spec [[texture(6)]],sampler smp [[sampler(0)]],
+                     uint2 tid [[thread_position_in_grid]]) {
+    float2 uv=(float2(tid)+0.5)/float2(raw.get_width(),raw.get_height());
+    float3 p=reconstruct(uv,depth.read(tid),f);
+    float3 d=normalize(p-f.eye.xyz);
+    uint code=uint(codes.read(tid).r);
+    Hit h={p,code,length(p-f.eye.xyz)};
+    if(f.params.w>0 && code<8192) h=trace(scene,f.eye.xyz,d,f.medium.w*1.5);
+    float4 g=0, r=0;
+    float3 c=skyLight(d,f,true);
+    if(h.code) {
+        Atlas atlas={tex,smp};
+        uint seed=tid.x+tid.y*7589u+uint(f.params.x)*127819u;
+        Surface s=material(h,-d,atlas,f);
+        c=lighting(s,-d,scene,atlas,shadow,f,seed,true);
+        int ng=budget(f.gi,tid,f), nr=budget(f.spec,tid,f);
+        if(ng>0) {
+            for(int i=0;i<ng;i++) g.rgb+=indirect(s,-d,scene,atlas,shadow,f,seed);
+            g=float4(g.rgb/float(ng),1);
+        }
+        if(nr>0) {
+            for(int i=0;i<nr;i++) r.rgb+=glossy(s,-d,scene,atlas,shadow,f,seed);
+            r=float4(r.rgb/float(nr),1);
+        }
+        if(f.gi.x==0) {
+            float ao=1;
+            for(int i=0;i<int(f.medium.x);i++) {
+                float a=rnd(seed), b=rnd(seed);
+                Hit occ=trace(scene,p,direction(s.n,sqrt(a),2*pi*b),f.medium.y);
+                if(occ.code) ao-=(1-occ.t/f.medium.y)/f.medium.x;
+            }
+            c+=ao*diffuse(s)*skyLight(s.n,f,false)*0.48;
+        }
+        if(clearBlock(s.id)) {
+            if(f.limits.z>0) c+=through(s,d,scene,atlas,shadow,map,f,seed);
+            else c+=s.color*0.24;
+        }
+        c=finish(c,h,d,f,shadow);
+    } else { c=haze(c,uint(f.medium.z),18); }
+    raw.write(float4(clamp(c,0.f,64.f),1),tid);
+    gi.write(clamp(g,0.f,64.f),tid);
+    spec.write(clamp(r,0.f,64.f),tid);
+}
