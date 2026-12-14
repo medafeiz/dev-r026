@@ -227,6 +227,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         encoder.setFragmentTexture(texture,index:0)
         encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         encoder.endEncoding()
+        #if !targetEnvironment(simulator)
         drawable.addPresentedHandler { [weak self] frame in
             guard frame.presentedTime>0 else { return }
             DispatchQueue.main.async {
@@ -234,6 +235,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 if generated { self?.generated += 1 }
             }
         }
+        #endif
         cmd.present(drawable)
         cmd.commit()
     }
@@ -345,8 +347,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             previous = uniform; index += 1
             let elapsed = now-start
             if elapsed>=1 {
-                let r = Int((Double(rendered)/elapsed).rounded()), s = Int((Double(shown)/elapsed).rounded())
+                let r = Int((Double(rendered)/elapsed).rounded())
+                #if !targetEnvironment(simulator)
+                let s = Int((Double(shown)/elapsed).rounded())
                 let g = Int((Double(generated)/elapsed).rounded())
+                #endif
                 let backend = o.rt ? (o.path ? "Path" : "Hybrid RT") : "Raster"
                 let label = "\(backend) · \(t.mode) · \(dims.width)×\(dims.height) → \(dims.outWidth)×\(dims.outHeight)"
                 let ms = String(format:"CPU %.1f  scene GPU %.1f  scale %.1f  interpolate %.1f ms",cpuMS,gpuMS,fxMS,interpMS)
@@ -354,7 +359,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                     applied = label
                     game.record(label+" · "+device.name+" · "+UIDevice.current.systemVersion)
                 }
-                let info = "\(r) rendered · \(s) presented · \(g) generated/s\n\(ms)\n\(label)\n" +
+                #if targetEnvironment(simulator)
+                let presentation = "presented FPS unavailable in Simulator"
+                #else
+                let presentation = "\(s) presented · \(g) generated/s"
+                #endif
+                let info = "\(r) rendered · \(presentation)\n\(ms)\n\(label)\n" +
                     "\(world.chunks.count) loaded · \(scene.meshes.count) drawn · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
                     "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
                     "Active \(o.distance) chunks · GI \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)"
