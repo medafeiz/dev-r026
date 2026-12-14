@@ -1,397 +1,357 @@
-
 import SwiftUI
-import UIKit
 import MetalKit
 import simd
-import QuartzCore
 
 struct MetalView: UIViewRepresentable {
-    let input: GameInput
-
-    func makeCoordinator() -> Renderer {
-        Renderer(input: input)
-    }
-
+    let game: Game
+    func makeCoordinator() -> Renderer { Renderer(game) }
     func makeUIView(context: Context) -> MTKView {
-        let view = MTKView()
-        view.device = MTLCreateSystemDefaultDevice()
-        view.delegate = context.coordinator
-        view.colorPixelFormat = .bgra8Unorm
-        view.depthStencilPixelFormat = .depth32Float
-        view.clearColor = MTLClearColor(
-            red: 0.43, green: 0.68, blue: 0.91, alpha: 1
-        )
-        view.preferredFramesPerSecond = 30
-        view.isPaused = false
-        view.enableSetNeedsDisplay = false
-        view.framebufferOnly = true
-        view.autoResizeDrawable = true
-        view.sampleCount = 1
-
-        return view
+        let v = MTKView(frame:.zero,device:game.device)
+        v.delegate = context.coordinator
+        v.colorPixelFormat = .rgba16Float
+        v.framebufferOnly = true
+        v.autoResizeDrawable = false
+        v.preferredFramesPerSecond = 30
+        v.isUserInteractionEnabled = false
+        (v.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name:CGColorSpace.extendedLinearSRGB)
+        context.coordinator.prepare()
+        return v
     }
-
-    func updateUIView(_ view: MTKView, context: Context) {}
+    func updateUIView(_ view: MTKView, context: Context) { view.isPaused = game.paused }
 }
 
-// MARK: - Voxel Vertex
-
-struct VoxelVertex {
-    var position: SIMD3<Float>
-    var normal: SIMD3<Float>
-    var color: SIMD3<Float>
+private struct Frame {
+    var clip, inverse, last, light: simd_float4x4
+    var eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter: V4
 }
 
-// MARK: - GPU Uniforms
-
-struct VoxelUniforms {
-    var mvp: simd_float4x4
-    var lightDirection: SIMD4<Float>
+private final class Pipelines {
+    let queue: MTLCommandQueue
+    let geometry: Geometry
+    let atlas: MTLTexture
+    let depth: MTLDepthStencilState
+    let surface, shadow, display: MTLRenderPipelineState
+    let raster, resolve, post, guides: MTLComputePipelineState
+    let rt, photons: MTLComputePipelineState?
+    let map: MTLBuffer
+    let sampler: MTLSamplerState
+    init(_ device: MTLDevice, _ o: Options, _ pack: Pack, _ capable: Bool) throws {
+        queue = try checked(device.makeCommandQueue())
+        atlas = try makeAtlas(device,pack,queue)
+        geometry = Geometry(device)
+        let library = try checked(device.makeDefaultLibrary(),"Missing default.metallib")
+        func render(_ name: String,_ pixel: String?,_ format: MTLPixelFormat) throws -> MTLRenderPipelineState {
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = try checked(library.makeFunction(name:name),name)
+            if let pixel { desc.fragmentFunction = try checked(library.makeFunction(name:pixel),pixel) }
+            desc.colorAttachments[0].pixelFormat = format
+            if format != .rgba16Float { desc.depthAttachmentPixelFormat = .depth32Float }
+            return try device.makeRenderPipelineState(descriptor:desc)
+        }
+        func kernel(_ name: String) throws -> MTLComputePipelineState {
+            try device.makeComputePipelineState(function:checked(library.makeFunction(name:name),name))
+        }
+        surface = try render("surfaceVertex","surfaceCode",.r32Float)
+        shadow = try render("surfaceVertex",nil,.invalid)
+        display = try render("screenVertex","displayColor",.rgba16Float)
+        raster = try kernel("rasterLight"); resolve = try kernel("resolve")
+        post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
+        rt = capable && o.rt ? try? kernel("transport") : nil
+        photons = capable && o.rt ? try? kernel("photons") : nil
+        map = try checked(device.makeBuffer(length:512*512*4,options:.storageModePrivate))
+        let z = MTLDepthStencilDescriptor()
+        z.depthCompareFunction = .less; z.isDepthWriteEnabled = true
+        depth = try checked(device.makeDepthStencilState(descriptor:z))
+        let sd = MTLSamplerDescriptor()
+        sd.sAddressMode = .repeat; sd.tAddressMode = .repeat
+        sd.minFilter = o.linear ? .linear : .nearest; sd.magFilter = sd.minFilter
+        sd.mipFilter = o.mip ? .linear : .notMipmapped
+        sd.maxAnisotropy = o.linear && o.mip ? o.aniso : 1
+        sampler = try checked(device.makeSamplerState(descriptor:sd))
+    }
 }
 
-// MARK: - Renderer
+private func viewMatrix(_ p: V3,_ d: V3) -> simd_float4x4 {
+    let r = simd_normalize(simd_cross(d,V3(0,1,0))), u = simd_cross(r,d)
+    return simd_float4x4(rows:[V4(r,-simd_dot(r,p)),V4(u,-simd_dot(u,p)),V4(-d,simd_dot(d,p)),V4(0,0,0,1)])
+}
+private func flag(_ value: Bool) -> Float { value ? 1 : 0 }
 
 final class Renderer: NSObject, MTKViewDelegate {
-
-    private let device: MTLDevice
-    private let commandQueue: MTLCommandQueue
-    private let input: GameInput
-
-    private var pipeline: MTLRenderPipelineState?
-    private var depthState: MTLDepthStencilState?
-    private var vertexBuffer: MTLBuffer?
-    private var vertexCount: Int = 0
-
-    private var cameraPosition = SIMD3<Float>(16, 2.7, 39)
-    private var lastFrameTime = CACurrentMediaTime()
-
-    private let worldSize = 32
-
-    init(input: GameInput) {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue() else {
-            fatalError("Metal is unavailable on this device.")
-        }
-
-        self.device = device
-        self.commandQueue = queue
-        self.input = input
-
-        super.init()
-
-        buildWorld()
-        buildPipeline()
-    }
-
-    // MARK: - Build Voxel World
-
-    private func buildWorld() {
-        var vertices: [VoxelVertex] = []
-
-        // A flat 32 x 32 grass world.
-        // Each block occupies one unit in world space.
-        for x in 0..<worldSize {
-            for z in 0..<worldSize {
-                addBlock(
-                    x: Float(x),
-                    y: 0,
-                    z: Float(z),
-                    vertices: &vertices
-                )
+    private let game: Game
+    private var gpu: Pipelines?
+    private var buffers: Targets?
+    private var pending: MTLTexture?
+    private var previous: Frame?
+    private var index = 0, lastCut = -1, busy = 0, adaptive = 0
+    private var failedRT = false, expensiveFX = false
+    private var then = CACurrentMediaTime(), start = CACurrentMediaTime()
+    private var rendered = 0, shown = 0, generated = 0, gpuMS = 0.0, cpuMS = 0.0, fxMS = 0.0, interpMS = 0.0
+    init(_ game: Game) { self.game = game }
+    func prepare() {
+        guard let device = game.device else { game.fail("Metal unavailable"); return }
+        let o = game.options, pack = game.pack, hardware = game.features.hardware
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let result = Result { try Pipelines(device,o,pack,hardware) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                do { self.gpu = try result.get() }
+                catch { self.game.fail(error.localizedDescription) }
             }
         }
+    }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { previous = nil }
 
-        vertexCount = vertices.count
+    private func uniforms(_ state: Save, _ camera: V3, _ world: World,_ t: Targets,
+                          _ o: Options,_ dt: Float,_ reset: Bool) -> (Frame,ViewState) {
+        let w = Float(t.size.width), h = Float(t.size.height)
+        let angle = state.time*(2*Float.pi/900)
+        let sun = simd_normalize(V3(cos(angle),sin(angle),0.37))
+        let light = sun.y > 0 ? sun : -sun
+        let daylight = limited((sun.y+0.08)*6,0,1)
+        let lux = (sun.y>0 ? 3.9 : 0.14)*min(1,abs(sun.y)*8)
+        let x = 1/tan(o.fov*Float.pi/360), y = x*w/h, z: Float = 480/(0.05-480)
+        let offsets: [SIMD2<Float>] = [[0,-0.167],[-0.25,0.167],[0.25,-0.389],[-0.375,-0.056],
+                                      [0.125,0.278],[-0.125,-0.278],[0.375,0.056],[-0.438,0.389]]
+        let j = t.jittered ? offsets[index%8] : .zero
+        let proj = simd_float4x4(columns:(V4(x,0,0,0),V4(0,y,0,0),V4(0,0,z,-1),V4(0,0,0.05*z,0)))
+        var jittered = proj
+        jittered.columns.2.x = j.x*2/w; jittered.columns.2.y = -j.y*2/h
+        let view = viewMatrix(camera,state.player.forward)
+        let clip = jittered*view
+        let range = Float(o.distance*16)
+        var ortho = simd_float4x4(diagonal:V4(1/range,1/range,-1/640,1))
+        ortho.columns.3.z = 0.5
+        let lightClip = ortho*viewMatrix(camera,-light)
+        let old = reset ? nil : previous
+        let target = world.save.player.target(world.read)?.hit ?? Cell(-1,-999,-1)
+        let gain = o.autoExposure ? 1.7-0.68*daylight : o.exposure
+        let f = Frame(clip:clip,inverse:clip.inverse,last:old?.clip ?? clip,light:lightClip,
+            eye:V4(camera,flag(o.normals)),sun:V4(light,lux),
+            previous:V4(old?.eye.x ?? camera.x,old?.eye.y ?? camera.y,old?.eye.z ?? camera.z,flag(o.parallax)),
+            params:V4(Float(index),Float(o.history == 0 ? (o.giSPP<1 ? 24 : 12) : o.history),flag(reset),flag(o.path)),
+            gi:V4(o.gi ? Float(o.bounces) : 0,o.giSPP,Float(o.giDiv),o.giRange),
+            spec:V4(o.reflections ? Float(o.specBounces) : 0,o.specSPP,Float(o.specDiv),o.specRange),
+            limits:V4(o.intensity,o.cutoff,o.transmission ? Float(o.interfaces) : 0,Float(o.caustics)),
+            effects:V4(o.shadows ? Float(o.shadowSPP) : 0,o.shadowRange,o.sunSize*Float.pi/360,flag(o.colored)),
+            medium:V4(o.ao ? Float(o.aoSPP) : 0,o.radius,Float(world.read(cell(camera)).rawValue),range),
+            sky:V4(Float(o.clouds),flag(o.fog),state.time,0.045+daylight),
+            post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
+            grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
+            target:V4(V3(target),2/(w*x)),
+            jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0))
+        return (f,ViewState(view:view,projection:proj,jitter:j,vertical:2*atan(1/y)*180/Float.pi,dt:dt,reset:reset))
+    }
 
-        guard !vertices.isEmpty else {
-            fatalError("Voxel world generated no vertices.")
+    private func encode(_ p: Pipelines,_ t: Targets,_ cb: MTLCommandBuffer,_ o: Options,
+                        _ uniform: Frame,_ player: Player,_ eye: V3,_ i: Int) throws {
+        var f = uniform
+        for shadow in [true,false] {
+            if shadow && o.rt && o.shadows && !o.fog { continue }
+            let pass = MTLRenderPassDescriptor()
+            pass.depthAttachment.texture = shadow ? t.shadow : t.depth
+            pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = .store
+            pass.depthAttachment.clearDepth = 1
+            if !shadow {
+                pass.colorAttachments[0].texture = t.codes
+                pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+            }
+            let e = try checked(cb.makeRenderCommandEncoder(descriptor:pass))
+            e.setRenderPipelineState(shadow ? p.shadow : p.surface)
+            e.setDepthStencilState(p.depth)
+            p.geometry.draw(e,matrix:shadow ? f.light : f.clip,player:player,camera:eye)
+            e.endEncoding()
         }
-
-        vertexBuffer = device.makeBuffer(
-            bytes: vertices,
-            length: MemoryLayout<VoxelVertex>.stride * vertices.count,
-            options: .storageModeShared
-        )
-    }
-
-    
-private func addBlock(
-    x: Float,
-    y: Float,
-    z: Float,
-    vertices: inout [VoxelVertex]
-) {
-    let green = SIMD3<Float>(0.30, 0.68, 0.22)
-    let dirt = SIMD3<Float>(0.43, 0.29, 0.16)
-    let sideGreen = SIMD3<Float>(0.34, 0.53, 0.20)
-
-    let x0 = x
-    let x1 = x + 1
-    let y1 = y + 1
-    let z0 = z
-    let z1 = z + 1
-
-    // Top face: visible for every grass block.
-    addFace(
-        [
-            SIMD3<Float>(x0,y1,z0), SIMD3<Float>(x1,y1,z0),
-            SIMD3<Float>(x1,y1,z1), SIMD3<Float>(x0,y1,z1)
-        ],
-        normal: SIMD3<Float>(0,1,0),
-        color: green,
-        to: &vertices
-    )
-
-    // Only expose side faces around the outer perimeter.
-    if z == Float(worldSize - 1) {
-        addFace(
-            [
-                SIMD3<Float>(x0,y,z1), SIMD3<Float>(x1,y,z1),
-                SIMD3<Float>(x1,y1,z1), SIMD3<Float>(x0,y1,z1)
-            ],
-            normal: SIMD3<Float>(0,0,1),
-            color: sideGreen,
-            to: &vertices
-        )
-    }
-
-    if z == 0 {
-        addFace(
-            [
-                SIMD3<Float>(x1,y,z0), SIMD3<Float>(x0,y,z0),
-                SIMD3<Float>(x0,y1,z0), SIMD3<Float>(x1,y1,z0)
-            ],
-            normal: SIMD3<Float>(0,0,-1),
-            color: sideGreen,
-            to: &vertices
-        )
-    }
-
-    if x == Float(worldSize - 1) {
-        addFace(
-            [
-                SIMD3<Float>(x1,y,z1), SIMD3<Float>(x1,y,z0),
-                SIMD3<Float>(x1,y1,z0), SIMD3<Float>(x1,y1,z1)
-            ],
-            normal: SIMD3<Float>(1,0,0),
-            color: dirt,
-            to: &vertices
-        )
-    }
-
-    if x == 0 {
-        addFace(
-            [
-                SIMD3<Float>(x0,y,z0), SIMD3<Float>(x0,y,z1),
-                SIMD3<Float>(x0,y1,z1), SIMD3<Float>(x0,y1,z0)
-            ],
-            normal: SIMD3<Float>(-1,0,0),
-            color: dirt,
-            to: &vertices
-        )
-    }
-}
-
-
-    private func addFace(
-        _ corners: [SIMD3<Float>],
-        normal: SIMD3<Float>,
-        color: SIMD3<Float>,
-        to vertices: inout [VoxelVertex]
-    ) {
-        let indices = [0, 1, 2, 0, 2, 3]
-
-        for index in indices {
-            vertices.append(
-                VoxelVertex(
-                    position: corners[index],
-                    normal: normal,
-                    color: color
-                )
-            )
+        func run(_ pipeline: MTLComputePipelineState, _ textures: [MTLTexture?],
+                 ray: Bool = false, photons: Bool = false) throws {
+            let enc = try checked(cb.makeComputeCommandEncoder())
+            enc.setComputePipelineState(pipeline)
+            enc.setBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
+            enc.setSamplerState(p.sampler,index:0)
+            for (slot,texture) in textures.enumerated() { enc.setTexture(texture,index:slot) }
+            if ray {
+                enc.setAccelerationStructure(p.geometry.scene,bufferIndex:1)
+                enc.setBuffer(p.map,offset:0,index:2)
+                for m in p.geometry.meshes.values { if let a = m.blas { enc.useResource(a,usage:.read) } }
+            }
+            let grid = MTLSize(width:photons ? 512 : t.size.width,height:photons ? 512 : t.size.height,depth:1)
+            let width = pipeline.threadExecutionWidth
+            let rows = min(4,max(1,pipeline.maxTotalThreadsPerThreadgroup/width))
+            enc.dispatchThreads(grid,threadsPerThreadgroup:MTLSize(width:width,height:rows,depth:1))
+            enc.endEncoding()
         }
+        if o.rt && o.caustics == 2, let pass = p.photons {
+            let blit = try checked(cb.makeBlitCommandEncoder())
+            blit.fill(buffer:p.map,range:0..<p.map.length,value:0)
+            blit.endEncoding()
+            try run(pass,[p.atlas],ray:true,photons:true)
+        }
+        try run(o.rt ? (p.rt ?? p.raster) : p.raster,
+                [p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec],ray:o.rt)
+        try run(p.resolve,[nil,t.depth,t.codes,nil,t.raw,t.gi,t.spec,t.history[1-i],t.guides[1-i],
+                           t.history[i],t.guides[i],t.motion])
+        let dest = t.size.mode != .off ? t.local : t.output[i%t.output.count]
+        try run(p.post,[t.history[i],t.guides[i],t.motion,dest])
+        if !t.auxiliary.isEmpty { try run(p.guides,[p.atlas,t.depth,t.codes]+t.auxiliary) }
+    }
+    private func submit(_ cb: MTLCommandBuffer, _ stage: Int) {
+        cb.addCompletedHandler { [weak self] command in
+            let elapsed = (command.gpuEndTime-command.gpuStartTime)*1000
+            let reason = command.error?.localizedDescription
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if stage==0 { self.busy -= 1 }
+                if let reason { self.game.fail(reason); return }
+                switch stage {
+                case 0: self.gpuMS = elapsed; self.rendered += 1
+                case 1: self.fxMS = elapsed
+                default: self.interpMS = elapsed
+                }
+            }
+        }
+        cb.commit()
     }
 
-    // MARK: - Pipeline
-
-    private func buildPipeline() {
-        guard let library = device.makeDefaultLibrary(),
-              let vertex = library.makeFunction(name: "voxelVertex"),
-              let fragment = library.makeFunction(name: "voxelFragment") else {
-            fatalError("Voxel Metal shader functions are missing.")
-        }
-
-        let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = vertex
-        descriptor.fragmentFunction = fragment
-        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-        descriptor.depthAttachmentPixelFormat = .depth32Float
-
-        do {
-            pipeline = try device.makeRenderPipelineState(
-                descriptor: descriptor
-            )
-        } catch {
-            fatalError("Voxel pipeline creation failed: \(error)")
-        }
-
-        let depthDescriptor = MTLDepthStencilDescriptor()
-        depthDescriptor.depthCompareFunction = .less
-        depthDescriptor.isDepthWriteEnabled = true
-
-        depthState = device.makeDepthStencilState(
-            descriptor: depthDescriptor
-        )
-    }
-
-    // MARK: - Camera
-
-    private func updateCamera(deltaTime: Float) {
-        let speed: Float = 5.0
-
-        let yaw = input.yaw
-
-        let forward = SIMD3<Float>(
-            sin(yaw), 0, -cos(yaw)
-        )
-
-        let right = SIMD3<Float>(
-            cos(yaw), 0, sin(yaw)
-        )
-
-        let movement = forward * input.moveY
-            + right * input.moveX
-
-        let length = simd_length(movement)
-
-        if length > 1 {
-            cameraPosition += (movement / length) * speed * deltaTime
-        } else {
-            cameraPosition += movement * speed * deltaTime
-        }
-
-        // Keep the camera above the terrain for this first prototype.
-        cameraPosition.y = max(1.7, cameraPosition.y)
-    }
-
-    private func makeViewMatrix() -> simd_float4x4 {
-        let yaw = input.yaw
-        let pitch = input.pitch
-
-        let forward = simd_normalize(
-            SIMD3<Float>(
-                sin(yaw) * cos(pitch),
-                sin(pitch),
-                -cos(yaw) * cos(pitch)
-            )
-        )
-
-        let worldUp = SIMD3<Float>(0, 1, 0)
-        let right = simd_normalize(simd_cross(forward, worldUp))
-        let up = simd_cross(right, forward)
-
-        return simd_float4x4(columns: (
-            SIMD4<Float>(right.x, up.x, -forward.x, 0),
-            SIMD4<Float>(right.y, up.y, -forward.y, 0),
-            SIMD4<Float>(right.z, up.z, -forward.z, 0),
-            SIMD4<Float>(
-                -simd_dot(right, cameraPosition),
-                -simd_dot(up, cameraPosition),
-                simd_dot(forward, cameraPosition),
-                1
-            )
-        ))
-    }
-
-    // MARK: - Frame Rendering
-
-    func mtkView(
-        _ view: MTKView,
-        drawableSizeWillChange size: CGSize
-    ) {}
-
-    func draw(in view: MTKView) {
-        guard let pipeline,
-              let depthState,
-              let vertexBuffer,
-              let pass = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable,
-              let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(
-                descriptor: pass
-              ) else {
-            return
-        }
-
-        let now = CACurrentMediaTime()
-        let deltaTime = Float(min(now - lastFrameTime, 0.05))
-        lastFrameTime = now
-
-        updateCamera(deltaTime: deltaTime)
-
-        let size = view.drawableSize
-        guard size.width > 0, size.height > 0 else {
-            encoder.endEncoding()
-            return
-        }
-
-        let aspect = Float(size.width / size.height)
-
-        let projection = perspective(
-            fov: 70 * (.pi / 180),
-            aspect: aspect,
-            near: 0.1,
-            far: 150
-        )
-
-        let viewMatrix = makeViewMatrix()
-        let mvp = projection * viewMatrix
-
-        var uniforms = VoxelUniforms(
-            mvp: mvp,
-            lightDirection: SIMD4<Float>(-0.4, 0.8, 0.5, 0)
-        )
-
-        pass.depthAttachment.loadAction = .clear
-        pass.depthAttachment.clearDepth = 1.0
-
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setDepthStencilState(depthState)
-        encoder.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
-        encoder.setVertexBytes(
-            &uniforms,
-            length: MemoryLayout<VoxelUniforms>.stride,
-            index: 1
-        )
-
-        encoder.drawPrimitives(
-            type: .triangle,
-            vertexStart: 0,
-            vertexCount: vertexCount
-        )
-
+    private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, generated: Bool) {
+        guard let drawable = view.currentDrawable, let cmd = p.queue.makeCommandBuffer() else { return }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
+        guard let encoder = cmd.makeRenderCommandEncoder(descriptor:pass) else { return }
+        encoder.setRenderPipelineState(p.display)
+        encoder.setFragmentTexture(texture,index:0)
+        encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         encoder.endEncoding()
-        commandBuffer.present(drawable)
-        commandBuffer.commit()
+        drawable.addPresentedHandler { [weak self] frame in
+            guard frame.presentedTime>0 else { return }
+            DispatchQueue.main.async {
+                self?.shown += 1
+                if generated { self?.generated += 1 }
+            }
+        }
+        cmd.present(drawable)
+        cmd.commit()
     }
-}
-
-// MARK: - Matrix
-
-private func perspective(
-    fov: Float,
-    aspect: Float,
-    near: Float,
-    far: Float
-) -> simd_float4x4 {
-    let y = 1 / tan(fov / 2)
-    let x = y / aspect
-    let z = far / (near - far)
-
-    return simd_float4x4(columns: (
-        SIMD4<Float>(x, 0, 0, 0),
-        SIMD4<Float>(0, y, 0, 0),
-        SIMD4<Float>(0, 0, z, -1),
-        SIMD4<Float>(0, 0, z * near, 0)
-    ))
+    func draw(in view: MTKView) {
+        guard !game.paused, let world = game.world, let p = gpu, let device = game.device,
+              view.bounds.height>0, view.bounds.width>0 else { return }
+        if let frame = pending, lastCut == game.cut {
+            pending = nil; present(frame,view,p,generated:false)
+            return
+        }
+        pending = nil
+        guard busy<2 else { return }
+        let now = CACurrentMediaTime()
+        let dt = min(0.1,Float(now-then))
+        then = now
+        let state = ProcessInfo.processInfo.thermalState
+        var o = game.options
+        let hardware = game.features.hardware && !failedRT && p.rt != nil
+        o.constrain(hardware:hardware,hot:state.rawValue>=2,memory:game.pressure || state == .critical)
+        if p.photons == nil { o.caustics = min(1,o.caustics) }
+        o.hdr = o.hdr && game.features.edr
+        let maxHz = view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond
+        let cap = o.fps == 0 ? maxHz : min(maxHz,o.fps)
+        o.interpolate = o.interpolate && !expensiveFX && maxHz>=cap*2
+        if o.dynamic && adaptive>0 && o.scaling != .off {
+            let levels = Quality.allCases
+            o.quality = levels[min(levels.count-1,(levels.firstIndex(of:o.quality) ?? 0)+adaptive)]
+        }
+        if o.adaptive && adaptive>0 {
+            o.giSPP = max(0.25,o.giSPP/Float(1<<adaptive))
+            o.specSPP = max(0.25,o.specSPP/Float(1<<adaptive))
+        }
+        let dims = Dimensions(o,Float(view.bounds.width/view.bounds.height),game.features)
+        do {
+            if buffers?.size != dims {
+                buffers = nil
+                previous = nil
+                buffers = try Targets(device,dims)
+                view.drawableSize = CGSize(width:dims.outWidth,height:dims.outHeight)
+                (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = o.hdr
+                fxMS = 0; interpMS = 0
+            }
+            guard let t = buffers else { return }
+            let hz = t.generated != nil ? cap*2 : cap
+            if view.preferredFramesPerSecond != hz { view.preferredFramesPerSecond = hz }
+            world.stream(o.distance)
+            world.update(dt,game.pad)
+            game.pad.turn = .zero
+            let uniformReset = lastCut != game.cut || previous == nil
+            lastCut = game.cut
+            let scene = p.geometry
+            guard scene.ingest(world) else { game.reduceMemory(); return }
+            let rebuild = scene.invalid
+            let cb = try checked(p.queue.makeCommandBuffer())
+            do {
+                if !(try scene.update(cb,enabled:o.rt)) { o.constrain(hardware:false,hot:false,memory:false) }
+            } catch {
+                failedRT = true
+                game.note("Acceleration structure unavailable. "+error.localizedDescription)
+                o.constrain(hardware:false,hot:false,memory:false)
+            }
+            let player = world.save.player, eye = player.camera(world.read)
+            let reset = uniformReset || rebuild || (previous?.params.w ?? 0) != flag(o.path)
+            let (uniform,camera) = uniforms(world.save,eye,world,t,o,dt,reset)
+            let i = index%2
+            try encode(p,t,cb,o,uniform,player,eye,i)
+            busy += 1
+            submit(cb,0)
+            if t.scaled {
+                let fx = try checked(p.queue.makeCommandBuffer())
+                t.upscale(fx,camera,i); submit(fx,1)
+            } else if t.size.mode != .off {
+                let fx = try checked(p.queue.makeCommandBuffer())
+                let pass = MTLRenderPassDescriptor()
+                pass.colorAttachments[0].texture = t.output[i%t.output.count]
+                pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
+                let enc = try checked(fx.makeRenderCommandEncoder(descriptor:pass))
+                enc.setRenderPipelineState(p.display)
+                enc.setFragmentTexture(t.local,index:0)
+                enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+                enc.endEncoding(); submit(fx,1)
+            }
+            let actual = t.output[i%t.output.count]
+            if let generated = t.generated {
+                let fx = try checked(p.queue.makeCommandBuffer())
+                t.interpolate(fx,camera,i); submit(fx,2)
+                if !reset {
+                    present(generated,view,p,generated:true)
+                    pending = actual
+                } else { present(actual,view,p,generated:false) }
+            } else { present(actual,view,p,generated:false) }
+            cpuMS = (CACurrentMediaTime()-now)*1000
+            previous = uniform; index += 1
+            let elapsed = now-start
+            if elapsed>=1 {
+                let r = Int((Double(rendered)/elapsed).rounded()), s = Int((Double(shown)/elapsed).rounded())
+                let g = Int((Double(generated)/elapsed).rounded())
+                let backend = o.rt ? (o.path ? "Path" : "Hybrid RT") : "Raster"
+                let label = "\(backend) · \(t.mode) · \(dims.width)×\(dims.height) → \(dims.outWidth)×\(dims.outHeight)"
+                let ms = String(format:"CPU %.1f  GPU %.1f  scale %.1f  interpolate %.1f ms",cpuMS,gpuMS,fxMS,interpMS)
+                let info = "\(r) rendered · \(s) presented · \(g) generated/s\n\(ms)\n\(label)\n" +
+                    "\(world.chunks.count) loaded · \(scene.meshes.count) drawn · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
+                    "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
+                    "Active \(o.distance) chunks · GI \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)"
+                var notices: [String] = []
+                if o.rt != game.options.rt { notices.append("RT inactive") }
+                if game.options.interpolate && t.generated == nil { notices.append("Interpolation unavailable at this load or cap") }
+                if o.distance != game.options.distance || o.quality != game.options.quality || o.giSPP != game.options.giSPP ||
+                   t.mode == "Linear fallback" || (game.options.scaling == .temporal && !t.jittered) {
+                    notices.append(label+" · GI \(o.giSPP) spp")
+                }
+                if o.caustics != game.options.caustics && o.transmission { notices.append("Photon pass unavailable") }
+                if !world.message.isEmpty { notices.append(world.message) }
+                game.stats = info; game.warning = notices.joined(separator:" · ")
+                let budget = 1000/Double(cap)
+                if interpMS>budget*0.45 { expensiveFX = true }
+                let work = gpuMS+fxMS+interpMS
+                if work>budget*1.08 { adaptive = min(2,adaptive+1) }
+                if work<budget*0.67 { adaptive = max(0,adaptive-1) }
+                start = now; rendered = 0; shown = 0; generated = 0
+            }
+        } catch {
+            if !game.pressure { game.reduceMemory() } else { game.fail(error.localizedDescription) }
+        }
+    }
 }

@@ -1,0 +1,164 @@
+import SwiftUI
+
+struct SettingsPanel: View {
+    @ObservedObject var game: Game
+    private var o: Options { game.options }
+    private var cap: Features { game.features }
+    private func binding<T>(_ path: WritableKeyPath<Options,T>) -> Binding<T> {
+        Binding(get:{ game.options[keyPath:path] },set:{ game.options[keyPath:path] = $0 })
+    }
+    private func toggle(_ title: String,_ path: WritableKeyPath<Options,Bool>) -> some View {
+        Toggle(title,isOn:binding(path))
+    }
+    private func count(_ title: String,_ path: WritableKeyPath<Options,Int>,_ bounds: ClosedRange<Int>) -> some View {
+        Stepper("\(title)  \(o[keyPath:path])",value:binding(path),in:bounds)
+    }
+    private func slide(_ title: String,_ path: WritableKeyPath<Options,Float>,_ bounds: ClosedRange<Float>) -> some View {
+        VStack(alignment:.leading) {
+            Text("\(title)  \(o[keyPath:path],specifier:"%.2f")").font(.subheadline)
+            Slider(value:binding(path),in:bounds)
+        }
+    }
+    private func choices(_ title: String,_ path: WritableKeyPath<Options,Int>,_ names: [String],_ values: [Int] = []) -> some View {
+        Picker(title,selection:binding(path)) {
+            ForEach(names.indices,id:\.self) { i in Text(names[i]).tag(values.isEmpty ? i : values[i]) }
+        }
+    }
+    private func samples(_ path: WritableKeyPath<Options,Float>,_ spec: Bool) -> some View {
+        Picker("Samples / pixel",selection:binding(path)) {
+            ForEach(Options.rates.filter { !spec || $0<=8 },id:\.self) { rate in
+                Text(rate.formatted()).tag(rate)
+            }
+        }
+    }
+    var body: some View {
+        Form {
+            Section("Graphics") {
+                Picker("Preset",selection:Binding(get:{o.preset},set:selectPreset)) {
+                    ForEach(Preset.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                Text("\(cap.hardware ? "Hardware RT" : "Raster only") · Metal 4 \(cap.metal4 ? "available" : "unavailable") · MetalFX denoise \(cap.denoising ? "available" : "unavailable")")
+                    .font(.caption)
+                if o.preset == .custom {
+                    presentation
+                    lighting
+                    appearance
+                } else {
+                    Text("\(o.output)p · \(o.rt && cap.hardware ? "Hybrid" : "Raster") · \(o.distance) chunks. Choose Custom to adjust individual effects.")
+                        .font(.footnote)
+                }
+            }
+            Section("Play") {
+                slide("Horizontal field of view",\.fov,50...110)
+                slide("Look sensitivity",\.sensitivity,0.3...3)
+                slide("Control size",\.size,0.7...1.4)
+                toggle("Left-handed layout",\.left)
+                toggle("Sound",\.sound)
+                toggle("Performance overlay",\.debug)
+            }
+        }.scrollContentBackground(.hidden).buttonStyle(.automatic)
+    }
+    private func selectPreset(_ preset: Preset) {
+        if preset == .custom { game.options.preset = preset; return }
+        var new = Options.profile(preset)
+        new.size = o.size; new.left = o.left; new.sound = o.sound
+        new.fov = o.fov; new.debug = o.debug; new.sensitivity = o.sensitivity
+        game.options = new
+    }
+    @ViewBuilder private var presentation: some View {
+        DisclosureGroup("Display & performance") {
+            choices("Output",\.output,["720p","1080p"],[720,1080])
+            Picker("Upscaling",selection:binding(\.scaling)) {
+                ForEach(Scaling.allCases,id:\.self) { m in
+                    Text(m.rawValue).tag(m).disabled(m == .spatial && !cap.spatial || m == .temporal && !cap.temporal)
+                }
+            }
+            if !cap.spatial || !cap.temporal { Text("Disabled scalers are unsupported on this GPU.").font(.caption) }
+            if o.scaling != .off {
+                Picker("Internal quality",selection:binding(\.quality)) {
+                    ForEach(Quality.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }
+                toggle("Dynamic resolution",\.dynamic)
+            }
+            choices("Rendered FPS",\.fps,["30","40","60","90","120","Uncapped"],Options.caps)
+            toggle("MetalFX frame interpolation",\.interpolate).disabled(!cap.interpolation)
+            Text(cap.interpolation ? "Needs display capacity for twice the rendered rate. Adds presentation latency." :
+                "Requires iOS 26 and MetalFX interpolation support.").font(.caption)
+            toggle("Extended dynamic range",\.hdr).disabled(!cap.edr)
+            if !cap.edr { Text("No display headroom for HDR.").font(.caption) }
+            count("View distance in chunks",\.distance,2...16)
+            toggle("Automatic thermal limits",\.automatic)
+            Text("Manual keeps your settings until critical heat or memory pressure.").font(.caption)
+        }
+    }
+    @ViewBuilder private var lighting: some View {
+        toggle("Hardware ray tracing",\.rt).disabled(!cap.hardware)
+        if !cap.hardware { Text("Requires Apple9 or newer with ray tracing support.").font(.caption) }
+        if o.rt && cap.hardware {
+            toggle("Path-traced primary rays",\.path)
+            DisclosureGroup("Indirect diffuse light") {
+                toggle("Ray-traced GI",\.gi)
+                if o.gi {
+                    count("Diffuse bounces",\.bounces,1...8)
+                    samples(\.giSPP,false)
+                    choices("Resolution",\.giDiv,["Full","Half","Quarter"],[1,2,4])
+                    slide("Range",\.giRange,1...256)
+                    slide("Intensity",\.intensity,0...4)
+                }
+                toggle("Adaptive sampling",\.adaptive)
+                Toggle("Automatic history",isOn:Binding(get:{o.history==0},set:{game.options.history = $0 ? 0 : 12}))
+                if o.history != 0 { count("History frames",\.history,1...64) }
+            }
+            DisclosureGroup("Reflections & transmission") {
+                toggle("Glossy reflections",\.reflections)
+                if o.reflections {
+                    count("Reflection bounces",\.specBounces,1...4)
+                    samples(\.specSPP,true)
+                    choices("Resolution",\.specDiv,["Full","Half","Quarter"],[1,2,4])
+                    slide("Range",\.specRange,1...256)
+                    slide("Roughness cutoff",\.cutoff,0...1)
+                }
+                toggle("Refractive interfaces",\.transmission)
+                if o.transmission {
+                    count("Interface limit",\.interfaces,2...8)
+                    choices("Caustics",\.caustics,["Off","Approximation","Ray-traced"])
+                }
+            }
+            DisclosureGroup("Shadows & occlusion") {
+                toggle("Ray-traced shadows",\.shadows)
+                if o.shadows {
+                    count("Shadow samples",\.shadowSPP,1...8)
+                    slide("Shadow distance",\.shadowRange,1...256)
+                    slide("Sun diameter in degrees",\.sunSize,0...5)
+                    toggle("Colored shadows",\.colored)
+                }
+                if o.gi { Text("GI already accounts for ambient visibility. Turn it off to use separate AO.").font(.caption) }
+                else {
+                    toggle("Ray-traced AO",\.ao)
+                    if o.ao { slide("AO radius",\.radius,0.1...10); count("AO samples",\.aoSPP,1...8) }
+                }
+            }
+        }
+    }
+    @ViewBuilder private var appearance: some View {
+        DisclosureGroup("Sky & lens") {
+            choices("Clouds",\.clouds,["Off","Voxel","Volumetric"])
+            toggle("Volumetric lighting and fog",\.fog)
+            toggle("Automatic daylight exposure",\.autoExposure)
+            if !o.autoExposure { slide("Exposure",\.exposure,0.1...8) }
+            choices("Tone curve",\.tone,["Filmic","Reinhard","Exponential"])
+            toggle("Bloom",\.bloom)
+            toggle("Motion blur",\.motion)
+            toggle("Depth of field",\.focus)
+            toggle("Vignette",\.vignette)
+            toggle("Film grain",\.grain)
+        }
+        DisclosureGroup("Surfaces") {
+            toggle("Normal mapping",\.normals)
+            toggle("Parallax mapping",\.parallax)
+            toggle("Linear filtering instead of nearest",\.linear)
+            toggle("Mipmaps",\.mip)
+            if o.mip && o.linear { choices("Anisotropy",\.aniso,["1×","2×","4×","8×"],[1,2,4,8]) }
+        }
+    }
+}

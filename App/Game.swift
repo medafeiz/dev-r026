@@ -1,0 +1,223 @@
+import SwiftUI
+import MetalKit
+import AVFoundation
+import UniformTypeIdentifiers
+
+final class Soundscape {
+    private let engine = AVAudioEngine()
+    private let effects = AVAudioPlayerNode(), wind = AVAudioPlayerNode()
+    private let format = AVAudioFormat(standardFormatWithSampleRate:24000,channels:1)!
+    private var samples: [AVAudioPCMBuffer] = []
+    init() {
+        for node in [wind,effects] {
+            engine.attach(node); engine.connect(node,to:engine.mainMixerNode,format:format)
+        }
+        for i in 0...3 {
+            let length = i == 0 ? 72000 : 2800
+            guard let clip = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(length)),
+                  let dst = clip.floatChannelData?[0] else { return }
+            clip.frameLength = clip.frameCapacity
+            var air: Float = 0
+            for j in 0..<length {
+                let t = Float(j)/24000, noise = Float.random(in:-1...1)
+                air = air*0.971+noise*0.029
+                let envelope = exp(-t*Float(25+i*5))
+                let pitch = Float(65+80*i)
+                dst[j] = i == 0 ? air*(0.08+0.05*sin(2*Float.pi*t/3)) :
+                    (0.18*noise+sin(t*2*Float.pi*pitch)*0.22)*envelope
+            }
+            samples.append(clip)
+        }
+    }
+    func start() {
+        guard !engine.isRunning, samples.count==4 else { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.ambient)
+            try engine.start()
+            wind.scheduleBuffer(samples[0],at:nil,options:.loops)
+            wind.play(); effects.play()
+        } catch { NSLog("Ambient audio unavailable") }
+    }
+    func stop() { wind.stop(); effects.stop(); engine.stop() }
+    func play(_ block: Block, foot: Bool = false) {
+        guard engine.isRunning else { return }
+        let i = foot ? 1 : block.medium || block == .lamp ? 3 : 2
+        effects.scheduleBuffer(samples[i],at:nil,options:.interrupts)
+    }
+}
+
+enum Panel { case worlds, create, packs, pause, settings, inventory, play }
+struct WorldInfo: Identifiable {
+    let id: UUID
+    let name: String
+    let detail: String
+}
+
+final class Game: ObservableObject {
+    let device = MTLCreateSystemDefaultDevice()
+    let features: Features
+    let files = DispatchQueue(label:"medalight.files",qos:.utility)
+    let folder = URL.documentsDirectory
+    let archive: Archive
+    let audio = Soundscape()
+    @Published var options: Options
+    @Published var world: World?
+    @Published var panel = Panel.worlds
+    @Published var worlds: [WorldInfo] = []
+    @Published var loading = false
+    @Published var status = ""
+    @Published var warning = ""
+    @Published var stats = ""
+    @Published var pack = Pack()
+    @Published var session = UUID()
+    @Published var active = true
+    var pad = Controls()
+    var cut = 0
+    var pressure = false
+    var paused: Bool { panel != .play || !active }
+    var logs: URL { folder.appendingPathComponent("Medalight.log") }
+    private var packURL: URL { URL.applicationSupportDirectory.appendingPathComponent("User.mcpack") }
+    private let prefs = UserDefaults.standard
+    private var saving = false
+    private var pendingSave: Save?
+    private var saveTask: UIBackgroundTaskIdentifier = .invalid
+
+    init() {
+        features = Features(device)
+        archive = Archive(folder:URL.applicationSupportDirectory.appendingPathComponent("Worlds"))
+        let recovery = UserDefaults.standard.bool(forKey:"playing")
+        let bytes = UserDefaults.standard.data(forKey:"options")
+        options = recovery ? .profile(.low) : bytes == nil ? .profile(.medium) : Options.restore(bytes)
+        if recovery {
+            prefs.set(false,forKey:"usePack")
+            prefs.set(false,forKey:"playing")
+            storeOptions()
+            note("Previous game ended unexpectedly. Low graphics and original materials restored.")
+        }
+        refresh()
+        if prefs.bool(forKey:"usePack") { importPack(packURL,install:false) }
+    }
+    func storeOptions() { prefs.set(try? JSONEncoder().encode(options),forKey:"options") }
+    func note(_ text: String) {
+        status = text
+        let path = logs
+        files.async {
+            var old = (try? Data(contentsOf:path)) ?? Data()
+            old.append(Data("\(Date())  \(text)\n".utf8))
+            try? Data(old.suffix(96000)).write(to:path,options:.atomic)
+        }
+    }
+    func refresh() {
+        let db = archive
+        files.async {
+            var ids = Set<UUID>()
+            for url in (try? FileManager.default.contentsOfDirectory(at:db.folder,includingPropertiesForKeys:nil)) ?? [] {
+                if let id = UUID(uuidString:String(url.lastPathComponent.prefix(36))) { ids.insert(id) }
+            }
+            let rows = ids.map { id -> WorldInfo in
+                guard let s = db.load(id) else { return WorldInfo(id:id,name:"Unreadable save",detail:"Kept for recovery") }
+                return WorldInfo(id:id,name:s.name,detail:"\(s.terrain.kind.rawValue.capitalized) · seed \(s.terrain.seed) · \(s.edits.count) edits")
+            }.sorted { $0.name < $1.name }
+            DispatchQueue.main.async { self.worlds = rows }
+        }
+    }
+    func open(_ id: UUID) {
+        loading = true
+        files.async {
+            let save = self.archive.load(id)
+            DispatchQueue.main.async {
+                self.loading = false
+                if let save { self.start(save) } else { self.note("World and backup unreadable. Both copies preserved.") }
+            }
+        }
+    }
+    func start(_ save: Save) {
+        status = ""; warning = ""; stats = ""
+        let map = World(save)
+        map.stepped = { [weak self] in self?.audio.play($0,foot:true) }
+        world = map; session = UUID()
+        resume()
+        saveWorld()
+    }
+    func saveWorld() {
+        guard let snapshot = world?.save else { return }
+        if saving { pendingSave = snapshot; return }
+        saving = true
+        if saveTask == .invalid {
+            saveTask = UIApplication.shared.beginBackgroundTask { [weak self] in self?.endTask() }
+        }
+        write(snapshot)
+    }
+    private func write(_ snapshot: Save) {
+        files.async {
+            let failure: String?
+            do { try self.archive.write(snapshot); failure = nil }
+            catch { failure = error.localizedDescription }
+            DispatchQueue.main.async {
+                if let failure { self.note("Save failed. "+failure) }
+                if let next = self.pendingSave {
+                    self.pendingSave = nil; self.write(next)
+                } else {
+                    self.saving = false; self.endTask()
+                    if self.panel == .worlds { self.refresh() }
+                }
+            }
+        }
+    }
+    private func endTask() {
+        if saveTask != .invalid { UIApplication.shared.endBackgroundTask(saveTask); saveTask = .invalid }
+    }
+    func resume() {
+        cut += 1; pad = Controls(); panel = .play
+        prefs.set(true,forKey:"playing")
+        if options.sound { audio.start() }
+    }
+    func pause() {
+        if world != nil {
+            if panel == .play { panel = .pause }
+            pad = Controls(); audio.stop(); saveWorld()
+        }
+        prefs.set(false,forKey:"playing")
+    }
+    func fail(_ reason: String) {
+        pause()
+        options = .profile(.low); storeOptions()
+        original()
+        note("Renderer stopped. Safe settings restored. "+reason)
+        world = nil; panel = .worlds
+        refresh()
+    }
+    func reduceMemory() {
+        if pressure { fail("Memory limit reached"); return }
+        pressure = true; cut += 1
+        note("Memory pressure. Reduced graphics and streaming range.")
+    }
+    func importPack(_ url: URL,install: Bool = true) {
+        loading = true
+        let local = packURL
+        files.async {
+            let scope = url.startAccessingSecurityScopedResource()
+            defer { if scope { url.stopAccessingSecurityScopedResource() } }
+            do {
+                guard url.pathExtension.lowercased()=="mcpack" else { throw PackError("Choose an .mcpack file.") }
+                let data = try Pack.bytes(url)
+                let decoded = try Pack(data:data)
+                if install {
+                    try FileManager.default.createDirectory(at:local.deletingLastPathComponent(),withIntermediateDirectories:true)
+                    try data.write(to:local,options:.atomic)
+                }
+                DispatchQueue.main.async {
+                    self.pack = decoded
+                    self.prefs.set(true,forKey:"usePack"); self.loading = false; self.note(decoded.report)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.loading = false
+                    if !install { self.original() }
+                    self.note(error.localizedDescription)
+                }
+            }
+        }
+    }
+    func original() { pack = Pack(); prefs.set(false,forKey:"usePack"); status = "" }
+}
