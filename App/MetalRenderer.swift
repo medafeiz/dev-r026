@@ -172,11 +172,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.setBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
             enc.setSamplerState(p.sampler,index:0)
             for (slot,texture) in textures.enumerated() { enc.setTexture(texture,index:slot) }
+            #if !targetEnvironment(simulator)
             if ray {
                 enc.setAccelerationStructure(p.geometry.scene,bufferIndex:1)
                 enc.setBuffer(p.map,offset:0,index:2)
                 for m in p.geometry.meshes.values { if let a = m.blas { enc.useResource(a,usage:.read) } }
             }
+            #endif
             let grid = MTLSize(width:photons ? 512 : t.size.width,height:photons ? 512 : t.size.height,depth:1)
             let width = pipeline.threadExecutionWidth
             let rows = min(4,max(1,pipeline.maxTotalThreadsPerThreadgroup/width))
@@ -290,6 +292,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard scene.ingest(world) else { game.reduceMemory(); return }
             let rebuild = scene.invalid
             let cb = try checked(p.queue.makeCommandBuffer())
+            #if !targetEnvironment(simulator)
             do {
                 if !(try scene.update(cb,enabled:o.rt)) { o.constrain(hardware:false,hot:false,memory:false) }
             } catch {
@@ -297,6 +300,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 game.note("Acceleration structure unavailable. "+error.localizedDescription)
                 o.constrain(hardware:false,hot:false,memory:false)
             }
+            #else
+            scene.invalid = false
+            #endif
             let player = world.save.player, eye = player.camera(world.read)
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
             let reset = uniformReset || rebuild || (previous?.params.w ?? 0) != flag(o.path)
@@ -306,6 +312,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             try encode(p,t,cb,o,uniform,player,eye,i)
             busy += 1
             submit(cb,0)
+            #if canImport(MetalFX)
             if t.scaled {
                 let fx = try checked(p.queue.makeCommandBuffer())
                 t.upscale(fx,camera,i); submit(fx,1)
@@ -320,7 +327,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
                 enc.endEncoding(); submit(fx,1)
             }
+            #endif
             let actual = t.output[i%t.output.count]
+            #if canImport(MetalFX)
             if let generated = t.generated {
                 let fx = try checked(p.queue.makeCommandBuffer())
                 t.interpolate(fx,camera,i); submit(fx,2)
@@ -329,6 +338,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                     pending = actual
                 } else { present(actual,view,p,generated:false) }
             } else { present(actual,view,p,generated:false) }
+            #else
+            present(actual,view,p,generated:false)
+            #endif
             cpuMS = (CACurrentMediaTime()-now)*1000
             previous = uniform; index += 1
             let elapsed = now-start

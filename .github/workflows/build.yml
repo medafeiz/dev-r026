@@ -21,7 +21,7 @@ jobs:
           xcrun swiftc --version
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
           echo "$sdk"
-          grep -hE '^(@property|[-+] \()' "$sdk"/System/Library/Frameworks/MetalFX.framework/Headers/*.h | sort -u
+          test -d "$sdk/System/Library/Frameworks/MetalFX.framework/Headers"
           if ! xcrun --sdk iphoneos metal -v; then
             xcodebuild -downloadComponent MetalToolchain
           fi
@@ -66,3 +66,4 @@ jobs:
             validation.log
             menu.png
             observatory.png
+            simulator.log

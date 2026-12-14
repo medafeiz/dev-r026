@@ -13,7 +13,9 @@ func checked<T>(_ value: T?,_ reason: String = "GPU memory allocation failed") t
 final class Batch {
     let vertices: MTLBuffer
     let count: Int
+    #if !targetEnvironment(simulator)
     var blas: MTLAccelerationStructure?
+    #endif
     init(_ d: MTLDevice, _ data: [V4]) throws {
         count = data.count
         vertices = try checked(d.makeBuffer(bytes:data,length:data.count*16,options:.storageModeShared))
@@ -22,9 +24,13 @@ final class Batch {
 
 final class Geometry {
     var meshes: [Tile:Batch] = [:]
-    var scene: MTLAccelerationStructure?
     var invalid = true
+    #if !targetEnvironment(simulator)
+    var scene: MTLAccelerationStructure?
     var bytes: Int { meshes.values.reduce(0) { $0+$1.vertices.length+($1.blas?.size ?? 0) } }
+    #else
+    var bytes: Int { meshes.values.reduce(0) { $0+$1.vertices.length } }
+    #endif
     let device: MTLDevice
     init(_ d: MTLDevice) { device = d }
     func ingest(_ world: World) -> Bool {
@@ -43,6 +49,7 @@ final class Geometry {
         }
         return true
     }
+    #if !targetEnvironment(simulator)
     private func build(_ descriptor: MTLAccelerationStructureDescriptor,
                        _ cb: MTLCommandBuffer) throws -> MTLAccelerationStructure {
         let sizes = device.accelerationStructureSizes(descriptor:descriptor)
@@ -105,6 +112,7 @@ final class Geometry {
         return true
     }
 
+    #endif
     func draw(_ enc: MTLRenderCommandEncoder, matrix: simd_float4x4, player: Player, camera: V3) {
         var m = matrix
         enc.setVertexBytes(&m,length:64,index:1)

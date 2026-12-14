@@ -4,6 +4,8 @@
 
 Source locations refer to App unless otherwise stated. **Implemented** means a code path exists. A successful device job's Generate and build Release step verifies Swift compilation and Metal compilation/linking for its SHA. **Automated** refers to checks in Tests/main.swift, Tests/fixtures.py or Scripts/package.sh run by that job. Neither proves visual correctness. The optional simulator step is separate and may be unavailable on a hosted runner. **Phone** means a physical-device check remains open. **Partial** identifies an incomplete scope or approximation.
 
+[Run 49286941295](https://github.com/medafeiz/medalightRT/actions/runs/49286941295) verified the integrated Swift and Metal device build, all three groups of core checks and the unsigned package at 1a15994. Its optional simulator compile reported a missing MetalFX module. Simulator builds now conditionally exclude unavailable device features. Check the Diagnostics artifact of the current run for menu and Observatory captures.
+
 | Mandate | Implementation | Evidence and open checks |
 | --- | --- | --- |
 | 2, 24–25 · Git and build | Branch push, dispatch, read-only checkout, generated plist, iPhone Release, unsigned IPA, diagnostics | Automated archive extraction, plist, executable, arm64, iPhoneOS, deployment target, signature absence and default.metallib checks. Verify the run SHA against the checkout. |

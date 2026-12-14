@@ -1,11 +1,14 @@
 import MetalKit
+#if canImport(MetalFX)
 import MetalFX
+#endif
 
 struct Features {
     var hardware = false, spatial = false, temporal = false, interpolation = false, denoising = false
     var edr = false, metal4 = false
     init(_ d: MTLDevice?) {
         guard let d else { return }
+        #if canImport(MetalFX)
         hardware = d.supportsRaytracing && d.supportsFamily(.apple9)
         spatial = MTLFXSpatialScalerDescriptor.supportsDevice(d)
         temporal = MTLFXTemporalScalerDescriptor.supportsDevice(d)
@@ -15,6 +18,7 @@ struct Features {
             interpolation = MTLFXFrameInterpolatorDescriptor.supportsDevice(d)
             denoising = MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(d)
         }
+        #endif
     }
 }
 
@@ -50,6 +54,7 @@ struct ViewState {
     var reset: Bool
 }
 
+#if canImport(MetalFX)
 @available(iOS 26.0,*)
 private final class Interpolation {
     let fx: MTLFXFrameInterpolator
@@ -110,11 +115,14 @@ private final class Denoise {
     }
 }
 
+#endif
+
 final class Targets {
     let size: Dimensions
     let depth, codes, shadow, raw, gi, spec, motion: MTLTexture
     let history, guides, output: [MTLTexture]
     let local: MTLTexture
+    #if canImport(MetalFX)
     var spatial: MTLFXSpatialScaler?
     var temporal: MTLFXTemporalScaler?
     private var interpolator: AnyObject?
@@ -131,6 +139,12 @@ final class Targets {
         denoiser != nil ? "MetalFX denoise" : temporal != nil ? "MetalFX temporal" :
         spatial != nil ? "MetalFX spatial" : size.mode == .off ? "Native" : "Linear fallback"
     }
+    #else
+    var generated: MTLTexture? { nil }
+    var auxiliary: [MTLTexture] { [] }
+    var mode: String { "Native" }
+    var jittered: Bool { false }
+    #endif
     init(_ device: MTLDevice, _ s: Dimensions) throws {
         size = s
         let w = s.width, h = s.height
@@ -144,6 +158,7 @@ final class Targets {
         output = try (0..<(s.generate ? 2 : 1)).map { _ in
             try targetTexture(device,.rgba16Float,s.outWidth,s.outHeight)
         }
+        #if canImport(MetalFX)
         if s.mode == .temporal {
             let ratio = Float(s.outHeight)/Float(h)
             let minScale = MTLFXTemporalScalerDescriptor.supportedInputContentMinScale(device:device)
@@ -169,7 +184,9 @@ final class Targets {
             spatial = d.makeSpatialScaler(device:device)
         }
         if #available(iOS 26.0,*), s.generate { interpolator = Interpolation(device,s) }
+        #endif
     }
+    #if canImport(MetalFX)
     var jittered: Bool { temporal != nil || denoiser != nil }
     var scaled: Bool { jittered || spatial != nil }
     func upscale(_ cmd: MTLCommandBuffer, _ state: ViewState, _ i: Int) {
@@ -192,4 +209,5 @@ final class Targets {
             fx.encode(cmd,state,depth,motion,output[i],output[1-i])
         }
     }
+    #endif
 }

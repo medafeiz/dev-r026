@@ -10,11 +10,11 @@ phones = [d for runtime, bucket in devices.items() if 'iOS' in runtime
 print(next((d['udid'] for d in phones if d['name']=='iPhone 16 Pro'), phones[-1]['udid']))
 PY
 )
-xcrun simctl boot "$phone"
 xcodebuild -quiet -project MedalightRT.xcodeproj -scheme MedalightRT \
-  -configuration Release -destination "platform=iOS Simulator,id=$phone" \
+  -configuration Release -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
   -derivedDataPath build/Sim EXCLUDED_SOURCE_FILE_NAMES=Transport.metal \
   CODE_SIGNING_ALLOWED=NO build
+xcrun simctl boot "$phone"
 xcrun simctl bootstatus "$phone" -b
 xcrun simctl install "$phone" build/Sim/Build/Products/Release-iphonesimulator/MedalightRT.app
 id=com.medalightrt.app
@@ -28,6 +28,7 @@ xcrun simctl io "$phone" screenshot observatory.png
 data=$(xcrun simctl get_app_container "$phone" "$id" data)
 if test -f "$data/Documents/Medalight.log"; then
   cat "$data/Documents/Medalight.log"
+  cp "$data/Documents/Medalight.log" simulator.log
 fi
 find "$data/Library/Application Support/Worlds" -name '*.world' | grep -q world
 xcrun simctl terminate "$phone" "$id"
