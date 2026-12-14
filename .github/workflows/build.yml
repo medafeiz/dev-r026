@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
@@ -16,7 +16,7 @@ jobs:
       - name: Check Apple toolchain
         run: |
           set -eo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -version
           xcrun swiftc --version
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
@@ -28,6 +28,10 @@ jobs:
           xcrun --sdk iphoneos metal -v
           command -v xcodegen || brew install xcodegen
           xcodegen --version
+      - name: Test portable game systems
+        run: |
+          xcrun swiftc -O App/Core/*.swift Tests/main.swift -o "$RUNNER_TEMP/core"
+          "$RUNNER_TEMP/core"
       - name: Generate and build Release
         run: |
           set -eo pipefail

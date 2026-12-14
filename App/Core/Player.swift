@@ -1,0 +1,103 @@
+import Foundation
+import simd
+
+struct Controls {
+    var walk = SIMD2<Float>.zero
+    var jump = false, crouch = false, sprint = false
+    var turn = SIMD2<Float>.zero
+}
+
+struct Player: Codable {
+    var position: V3
+    var yaw: Float = 0, pitch: Float = -0.16, velocity: Float = 0
+    var grounded = false, flying = false, low = false, third = false
+    var slots: [Block] = [.turf,.basalt,.bark,.tile,.glass,.mirror,.lamp,.water,.coral]
+    var slot = 0
+    var height: Float { low ? 1.35 : 1.8 }
+    var eyes: V3 { position + V3(0,height-0.16,0) }
+    var forward: V3 { V3(sin(yaw)*cos(pitch),sin(pitch),-cos(yaw)*cos(pitch)) }
+    var right: V3 { V3(cos(yaw),0,sin(yaw)) }
+
+    func cells(at p: V3, height h: Float) -> (Cell,Cell) {
+        (cell(p - V3(0.295,0,0.295)), cell(p + V3(0.295,h-0.001,0.295)))
+    }
+    func overlaps(_ p: Cell) -> Bool {
+        let (a,b) = cells(at: position,height: height)
+        return all(p .>= a) && all(p .<= b)
+    }
+    func blocked(_ p: V3, _ h: Float, _ read: (Cell)->Block) -> Bool {
+        let (a,b) = cells(at:p,height:h)
+        for x in a.x...b.x {
+            for y in a.y...b.y {
+                for z in a.z...b.z where read(Cell(x,y,z)).solid { return true }
+            }
+        }
+        return false
+    }
+    mutating func tick(_ dt: Float, _ input: Controls, _ read: (Cell)->Block) {
+        yaw += input.turn.x
+        pitch = limited(pitch + input.turn.y,-1.52,1.52)
+        let wet = read(cell(position+V3(0,0.6,0))) == .water
+        low = !flying && !wet && input.crouch || blocked(position,1.8,read)
+        var v = right * input.walk.x + V3(sin(yaw),0,-cos(yaw)) * input.walk.y
+        v /= max(1,simd_length(v))
+        v *= flying ? (input.sprint ? 15 : 8) : wet ? 3 : low ? 1.65 : input.sprint ? 7 : 4.2
+        if flying || wet {
+            velocity = input.jump ? (flying ? 7 : 4) : input.crouch ? (flying ? -7 : -4) : wet ? -0.7 : 0
+        } else {
+            if grounded && input.jump { velocity = 7.8 }
+            velocity = max(-28,velocity - 21*dt)
+        }
+        v.y = velocity
+        let n = max(1,Int(ceil(simd_length(v)*dt/0.16)))
+        let delta = v * (dt/Float(n))
+        for _ in 0..<n {
+            for axis in [0,2,1] where delta[axis] != 0 {
+                var next = position
+                next[axis] += delta[axis]
+                guard abs(next.x) < 2_000_000, abs(next.z) < 2_000_000, next.y <= 284 else { continue }
+                if !blocked(next,height,read) {
+                    if axis == 1 { grounded = false }
+                    if low && grounded && axis != 1 && !blocked(next-V3(0,0.15,0),height,read) { continue }
+                    position = next
+                } else if axis == 1 {
+                    grounded = velocity < 0
+                    if grounded { position.y = floor(position.y+0.001) }
+                    velocity = 0
+                } else if grounded && !low && !flying &&
+                            !blocked(position+V3(0,1,0),height,read) && !blocked(next+V3(0,1,0),height,read) {
+                    position = next + V3(0,1,0)
+                }
+            }
+        }
+    }
+    func camera(_ read: (Cell)->Block) -> V3 {
+        guard third else { return eyes }
+        var p = eyes
+        for i in 1...80 {
+            let q = eyes - forward * (Float(i)*0.05)
+            if blocked(q-V3(0,0.22,0),0.44,read) { break }
+            p = q
+        }
+        return p
+    }
+
+    // Grid DDA walks exact cell boundaries, including rays parallel to grid axes.
+    func target(_ read: (Cell)->Block) -> (hit: Cell, before: Cell)? {
+        let d = forward, p = eyes
+        var c = cell(p), step = Cell.zero, next = V3(repeating:.infinity)
+        for i in 0..<3 where d[i] != 0 {
+            step[i] = d[i] > 0 ? 1 : -1
+            next[i] = (Float(c[i]) + (d[i] > 0 ? 1 : 0) - p[i]) / d[i]
+        }
+        for _ in 0..<32 {
+            let axis = next.x <= next.y && next.x <= next.z ? 0 : next.y <= next.z ? 1 : 2
+            guard next[axis] <= 7 else { break }
+            let before = c
+            c[axis] += step[axis]
+            next[axis] += abs(1/d[axis])
+            if read(c) != .air && !(read(c) == .water && read(cell(p)) == .water) { return (c,before) }
+        }
+        return nil
+    }
+}

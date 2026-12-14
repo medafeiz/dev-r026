@@ -1,0 +1,220 @@
+import Foundation
+import simd
+
+typealias V3 = SIMD3<Float>
+typealias V4 = SIMD4<Float>
+typealias Cell = SIMD3<Int32>
+typealias Tile = SIMD2<Int32>
+
+func cell(_ p: V3) -> Cell { Cell(Int32(floor(p.x)), Int32(floor(p.y)), Int32(floor(p.z))) }
+func tile(_ c: Cell) -> Tile { Tile(c.x >> 4, c.z >> 4) }
+func limited<T: Comparable>(_ v: T, _ low: T, _ high: T) -> T { min(high, max(low, v)) }
+
+enum Block: UInt8, CaseIterable, Codable {
+    case air, turf, earth, basalt, sand, snow, bark, leaves, grass, flower
+    case water, glass, amber, copper, mirror, lamp, coral, azure, tile, obsidian
+    var name: String { String(describing: self).capitalized }
+    var group: String {
+        switch self {
+        case .bark, .leaves, .grass, .flower: return "Plants"
+        case .glass, .amber, .copper, .mirror, .lamp, .tile: return "Workshop"
+        default: return "Terrain"
+        }
+    }
+    var medium: Bool { self == .water || self == .glass || self == .amber }
+    var solid: Bool { self != .air && self != .water && self != .flower && self != .grass }
+    var rgb: UInt32 {
+        [0,0x71ac54,0x926341,0x686477,0xe7c992,0xe6f6ff,0x855037,0x437938,
+         0x95c946,0xffb749,0x358aad,0xccfaff,0xffae45,0xc87849,0xe2e6ef,0xffdb88,
+         0xe75448,0x3372d4,0xe3e1d9,0x292838][Int(rawValue)]
+    }
+    var base: V3 {
+        let c = rgb
+        return V3(Float(c >> 16), Float((c >> 8) & 255), Float(c & 255)) / 255
+    }
+    var packKey: String {
+        ["air","grass_top","dirt","stone","sand","snow","log_oak","leaves_oak","tallgrass",
+         "flower_dandelion","water_still","glass","glass_orange","copper_block","iron_block",
+         "glowstone","concrete_red","concrete_blue","quartz_block_side","obsidian"][Int(rawValue)]
+    }
+}
+
+enum Landscape: String, Codable, CaseIterable { case islands, flat, observatory }
+struct Terrain: Codable, Equatable {
+    var kind: Landscape = .islands
+    var seed = Int32.random(in: 0...Int32.max)
+    var height = 56
+    var sea = 58
+    var scale = 88
+    var valid: Bool { (8...128).contains(height) && (8...108).contains(sea) && (24...240).contains(scale) }
+
+    func hash(_ x: Int32, _ z: Int32, _ salt: UInt32 = 0) -> UInt32 {
+        var h = UInt32(bitPattern: x) &* 0x8da6b343 ^ UInt32(bitPattern: z) &* 0xd8163841
+        h ^= UInt32(bitPattern: seed) &+ salt &* 0xcb1ab31f
+        h = (h ^ (h >> 16)) &* 0x7feb352d
+        h = (h ^ (h >> 15)) &* 0x846ca68b
+        return h ^ (h >> 16)
+    }
+    func noise(_ x: Int32, _ z: Int32, _ size: Int, _ layer: UInt32) -> Float {
+        let u = Float(x) / Float(size), v = Float(z) / Float(size)
+        let a = Int32(floor(u)), b = Int32(floor(v))
+        func smooth(_ f: Float) -> Float { f * f * (3 - 2 * f) }
+        let t = smooth(u - Float(a)), s = smooth(v - Float(b))
+        func row(_ j: Int32) -> Float {
+            let p = Float(hash(a,j,layer)) / Float(UInt32.max)
+            return p + t * (Float(hash(a+1,j,layer)) / Float(UInt32.max) - p)
+        }
+        return row(b) * (1-s) + row(b+1) * s
+    }
+
+    // Biomes are dunes, meadow, cedar, highlands and snowfields.
+    func column(_ x: Int32, _ z: Int32) -> (Int, Block, UInt32) {
+        guard kind == .islands else { return (kind == .flat ? height : 32, .turf, 1) }
+        let climate = noise(x,z,scale,1), land = noise(x,z,104,2)
+        let rise = noise(x,z,36,3), detail = noise(x,z,9,4)
+        let river = abs(noise(x,z,74,5) - 0.5)
+        let lake = noise(x,z,32,6)
+        let ridge = max(0, climate - 0.52) * 2.4
+        let hills = (land - 0.51) * 0.92 + (rise - 0.4) * 0.29 + (detail - 0.5) * 0.08
+        var surface = Float(sea) + (hills + ridge * rise) * Float(height)
+        let cut = min(limited((river - 0.021) * 28,0,1), limited((lake - 0.11) * 9,0,1))
+        surface = min(surface, Float(sea - 4) + cut * Float(height + 32))
+        if abs(x) < 9 && abs(z-6) < 9 {
+            surface = max(surface, Float(sea+3) - Float(max(abs(x),abs(z-6))) * 0.5)
+        }
+        let y = limited(Int(surface), 4, 245)
+        let top: Block = y <= sea + 1 || climate < 0.24 ? .sand :
+            climate > 0.79 || y > sea + 46 ? .snow : climate > 0.65 ? .basalt : .turf
+        let roll = hash(x,z,7) % (climate > 0.5 ? 41 : 151)
+        return (y,top,roll)
+    }
+
+    func generate(_ key: Tile, edits: [Cell: Block]) -> Chunk {
+        var result = Chunk(key)
+        let ox = key.x * 16, oz = key.y * 16
+        var trees: [Cell] = []
+        for x in (ox-3)...(ox+18) {
+            for z in (oz-3)...(oz+18) {
+                let (top, surface, roll) = column(x,z)
+                if surface == .turf && roll == 0 && (abs(x)>2 || abs(z-6)>2) {
+                    trees.append(Cell(x,Int32(top),z))
+                }
+                guard result.covers(x,z) else { continue }
+                let cave = noise(x,z,17,8), chamber = noise(x,z,11,9)
+                let center = Int(cave * 34) + 9
+                let radius = Int(chamber * 10) - 4
+                for y in 0...top {
+                    if kind == .islands && y > 2 && y < top-3 && abs(y-center) <= radius { continue }
+                    let material: Block = y == top ? surface : y >= top-3 ? .earth : .basalt
+                    result[Cell(x,Int32(y),z)] = material
+                }
+                if kind == .islands {
+                    if top < sea {
+                        for y in (top+1)...sea { result[Cell(x,Int32(y),z)] = .water }
+                    } else if surface == .turf && roll > 0 && roll < 6 {
+                        result[Cell(x,Int32(top+1),z)] = roll == 2 ? .flower : .grass
+                    }
+                }
+            }
+        }
+        for p in trees {
+            for y in 1...6 { result[p &+ Cell(0,Int32(y),0)] = .bark }
+            for x in -2...2 {
+                for z in -2...2 {
+                    for y in 4...7 where abs(x)+abs(z)+abs(y-5) <= 3 {
+                        let c = p &+ Cell(Int32(x),Int32(y),Int32(z))
+                        if result[c] == .air { result[c] = .leaves }
+                    }
+                }
+            }
+        }
+        if kind == .observatory { result.observatory() }
+        for (position, value) in edits { result[position] = value }
+        return result
+    }
+}
+
+struct Chunk {
+    let key: Tile
+    private let minX: Int32, minZ: Int32
+    // One-cell apron keeps surface decisions independent of streaming order.
+    private var cells = [UInt8](repeating: 0, count: 18*18*256)
+    init(_ id: Tile) { key = id; minX = id.x*16-1; minZ = id.y*16-1 }
+    func covers(_ x: Int32, _ z: Int32) -> Bool {
+        x >= minX && x < minX+18 && z >= minZ && z < minZ+18
+    }
+    private func offset(_ p: Cell) -> Int { Int(((p.x-minX)*18 + p.z-minZ)*256 + p.y) }
+    subscript(p: Cell) -> Block {
+        get {
+            guard covers(p.x,p.z), p.y >= 0, p.y < 256 else { return .air }
+            return Block(rawValue: cells[offset(p)]) ?? .air
+        }
+        set {
+            guard covers(p.x,p.z), p.y >= 0, p.y < 256 else { return }
+            cells[offset(p)] = newValue.rawValue
+        }
+    }
+    mutating func observatory() {
+        for x: Int32 in -8...8 {
+            for z: Int32 in -10...10 {
+                self[Cell(x,32,z)] = .tile
+                for y: Int32 in 33...40 {
+                    var b: Block = .air
+                    if z == -9 || (y == 40 && z < -2) { b = .tile }
+                    if abs(x) == 7 && z < 4 { b = x < 0 ? .coral : .azure }
+                    if z == -8 && abs(x) < 4 && y <= 38 { b = .mirror }
+                    if abs(x) == 4 && z == -3 && y < 37 { b = x < 0 ? .glass : .amber }
+                    if abs(x) <= 1 && z == -4 && y < 35 { b = .copper }
+                    if (abs(x) < 2 && z == -5 && y == 39) || (z == 9 && x == 1 && y < 39) { b = .lamp }
+                    if z == 8 && x == -2 && y < 37 { b = .coral }
+                    if b != .air { self[Cell(x,y,z)] = b }
+                }
+                if x >= 2 && x <= 5 && z >= 0 && z <= 4 {
+                    for y: Int32 in 30...32 { self[Cell(x,y,z)] = .water }
+                }
+            }
+        }
+    }
+
+    // Each surface stores its material, face direction and the adjacent medium.
+    // Merge coplanar strips. World-space UVs repeat across the whole strip.
+    func mesh() -> [V4] {
+        var vertices: [V4] = []
+        vertices.reserveCapacity(4096)
+        for face in 0..<6 {
+            let axis = face / 2, sign: Int32 = face % 2 == 0 ? 1 : -1
+            let u = axis == 0 ? 2 : 0, v = 3-axis-u
+            var normal = Cell.zero
+            normal[axis] = sign
+            let origin = Cell(key.x*16,0,key.y*16)
+            let size = Cell(16,256,16)
+            for layer: Int32 in 0..<size[axis] {
+                for row: Int32 in 0..<size[v] {
+                    var p = origin
+                    p[axis] += layer; p[v] += row
+                    while p[u] < origin[u]+16 {
+                        let b = self[p], other = self[p &+ normal]
+                        if b == .air || b == other || (p.y == 0 && face == 3) ||
+                            (other != .air && (!other.medium || (b.medium && b.rawValue < other.rawValue))) {
+                            p[u] += 1
+                            continue
+                        }
+                        var a = V3(p)
+                        if sign > 0 { a[axis] += 1 }
+                        let start = p[u]
+                        p[u] += 1
+                        while p[u] < origin[u]+16 && self[p] == b && self[p &+ normal] == other {
+                            p[u] += 1
+                        }
+                        var du = V3.zero, dv = V3.zero
+                        du[u] = Float(p[u]-start); dv[v] = 1
+                        let code = Float(Int(b.rawValue)*8 + face + Int(other.rawValue)*256)
+                        let q = V4(a,code), r = V4(a+du,code), s = V4(a+du+dv,code), t = V4(a+dv,code)
+                        vertices.append(contentsOf: [q,r,s,q,s,t])
+                    }
+                }
+            }
+        }
+        return vertices
+    }
+}
