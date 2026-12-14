@@ -100,6 +100,9 @@ final class Game: ObservableObject {
     func storeOptions() { prefs.set(try? JSONEncoder().encode(options),forKey:"options") }
     func note(_ text: String) {
         status = text
+        record(text)
+    }
+    func record(_ text: String) {
         let path = logs
         files.async {
             var old = (try? Data(contentsOf:path)) ?? Data()

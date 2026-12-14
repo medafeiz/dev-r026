@@ -57,5 +57,41 @@ if CommandLine.arguments.count == 3 {
     let bad = try? Pack(data:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2])))
     precondition(bad == nil)
 }
+var flatConfig = Terrain()
+flatConfig.kind = .flat
+let live = World(Save("Streaming",flatConfig))
+func loadAroundPlayer(_ key: Tile) {
+    let limit = Date().addingTimeInterval(20)
+    while live.chunks[key] == nil && Date()<limit {
+        live.stream(2)
+        live.ready.removeAll()
+        RunLoop.main.run(until:Date().addingTimeInterval(0.01))
+    }
+    precondition(live.chunks[key] != nil)
+}
+loadAroundPlayer(.zero)
+live.change(Cell(0,57,4),.lamp)
+live.change(Cell(1,61,4),.water)
+live.save.flow = [Cell(1,61,4)]
+for _ in 0..<12 { live.update(0.1,Controls()) }
+precondition(live.read(Cell(1,57,4)) == .water)
+live.save.player.position.x = 81
+loadAroundPlayer(Tile(5,0))
+precondition(live.chunks[.zero] == nil)
+live.save.player.position.x = 0.5
+loadAroundPlayer(.zero)
+precondition(live.read(Cell(0,57,4)) == .lamp)
+try archive.write(live.save)
+let loaded = archive.load(live.save.id)!
+precondition(loaded.edits[Cell(0,57,4)] == .lamp)
+var malformed = Options()
+malformed.specDiv = 0
+let encoded = try JSONEncoder().encode(malformed)
+precondition(!Options.restore(encoded).rt)
+var hot = Options.profile(.ultra)
+hot.constrain(hardware:true,hot:true,memory:false)
+precondition(!hot.rt && hot.distance == 3 && hot.output == 720)
+precondition(Quality.performance.scale*1080==540)
+print("PASS streaming, boundary edit persistence, finite water, thermal limits and bad settings")
 print("PASS pack parsing and rejection")
 print("PASS terrain, apron, meshing, movement, collision, editing, recovery, options and scene")

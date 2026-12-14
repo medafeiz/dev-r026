@@ -11,6 +11,7 @@ struct MetalView: UIViewRepresentable {
         v.colorPixelFormat = .rgba16Float
         v.framebufferOnly = true
         v.autoResizeDrawable = false
+        v.drawableSize = CGSize(width:1280,height:720)
         v.preferredFramesPerSecond = 30
         v.isUserInteractionEnabled = false
         (v.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name:CGColorSpace.extendedLinearSRGB)
@@ -85,6 +86,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var previous: Frame?
     private var index = 0, lastCut = -1, busy = 0, adaptive = 0
     private var failedRT = false, expensiveFX = false
+    private var nextRender = 0.0
+    private var applied = ""
     private var then = CACurrentMediaTime(), start = CACurrentMediaTime()
     private var rendered = 0, shown = 0, generated = 0, gpuMS = 0.0, cpuMS = 0.0, fxMS = 0.0, interpMS = 0.0
     init(_ game: Game) { self.game = game }
@@ -242,8 +245,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         pending = nil
         guard busy<2 else { return }
         let now = CACurrentMediaTime()
-        let dt = min(0.1,Float(now-then))
-        then = now
         let state = ProcessInfo.processInfo.thermalState
         var o = game.options
         let hardware = game.features.hardware && !failedRT && p.rt != nil
@@ -252,6 +253,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         o.hdr = o.hdr && game.features.edr
         let maxHz = view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond
         let cap = o.fps == 0 ? maxHz : min(maxHz,o.fps)
+        if now+0.001 < nextRender && lastCut == game.cut { return }
+        // Carry display-link rounding error across non-divisor caps such as 90 on 120 Hz.
+        nextRender = max(now-0.9/Double(maxHz),nextRender) + 1/Double(cap)
+        let dt = min(0.1,Float(now-then))
+        then = now
         o.interpolate = o.interpolate && !expensiveFX && maxHz>=cap*2
         if o.dynamic && adaptive>0 && o.scaling != .off {
             let levels = Quality.allCases
@@ -272,7 +278,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 fxMS = 0; interpMS = 0
             }
             guard let t = buffers else { return }
-            let hz = t.generated != nil ? cap*2 : cap
+            let requestedRate = t.generated != nil ? cap*2 : cap
+            let hz = maxHz % requestedRate == 0 ? requestedRate : maxHz
             if view.preferredFramesPerSecond != hz { view.preferredFramesPerSecond = hz }
             world.stream(o.distance)
             world.update(dt,game.pad)
@@ -291,7 +298,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 o.constrain(hardware:false,hot:false,memory:false)
             }
             let player = world.save.player, eye = player.camera(world.read)
+            let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
             let reset = uniformReset || rebuild || (previous?.params.w ?? 0) != flag(o.path)
+                || simd_distance(oldPosition,eye)>3 || (previous?.gi.y ?? 0) != o.giSPP
             let (uniform,camera) = uniforms(world.save,eye,world,t,o,dt,reset)
             let i = index%2
             try encode(p,t,cb,o,uniform,player,eye,i)
@@ -328,16 +337,23 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let g = Int((Double(generated)/elapsed).rounded())
                 let backend = o.rt ? (o.path ? "Path" : "Hybrid RT") : "Raster"
                 let label = "\(backend) · \(t.mode) · \(dims.width)×\(dims.height) → \(dims.outWidth)×\(dims.outHeight)"
-                let ms = String(format:"CPU %.1f  GPU %.1f  scale %.1f  interpolate %.1f ms",cpuMS,gpuMS,fxMS,interpMS)
+                let ms = String(format:"CPU %.1f  scene GPU %.1f  scale %.1f  interpolate %.1f ms",cpuMS,gpuMS,fxMS,interpMS)
+                if applied != label {
+                    applied = label
+                    game.record(label+" · "+device.name+" · "+UIDevice.current.systemVersion)
+                }
                 let info = "\(r) rendered · \(s) presented · \(g) generated/s\n\(ms)\n\(label)\n" +
                     "\(world.chunks.count) loaded · \(scene.meshes.count) drawn · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
                     "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
                     "Active \(o.distance) chunks · GI \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)"
                 var notices: [String] = []
                 if o.rt != game.options.rt { notices.append("RT inactive") }
+                if !game.features.hardware && game.options.rt { notices.append("Needs Apple9 ray tracing") }
+                if o.output != game.options.output || o.fps != game.options.fps { notices.append("Thermal or memory limits · \(o.output)p") }
+                if o.hdr != game.options.hdr { notices.append("SDR only") }
                 if game.options.interpolate && t.generated == nil { notices.append("Interpolation unavailable at this load or cap") }
                 if o.distance != game.options.distance || o.quality != game.options.quality || o.giSPP != game.options.giSPP ||
-                   t.mode == "Linear fallback" || (game.options.scaling == .temporal && !t.jittered) {
+                   t.mode == "Linear fallback" || (game.options.scaling != .off && dims.mode == .off) || (game.options.scaling == .temporal && !t.jittered) {
                     notices.append(label+" · GI \(o.giSPP) spp")
                 }
                 if o.caustics != game.options.caustics && o.transmission { notices.append("Photon pass unavailable") }
