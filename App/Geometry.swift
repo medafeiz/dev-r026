@@ -72,7 +72,6 @@ final class Geometry {
             g.vertexFormat = .float3
             g.vertexStride = 16
             g.triangleCount = mesh.count/3
-            g.isOpaque = true
             g.primitiveDataBuffer = mesh.vertices
             g.primitiveDataBufferOffset = 12
             g.primitiveDataStride = 48

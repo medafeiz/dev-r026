@@ -60,7 +60,6 @@ private final class Interpolation {
         d.outputWidth = size.outWidth; d.outputHeight = size.outHeight
         d.colorTextureFormat = .rgba16Float; d.outputTextureFormat = .rgba16Float
         d.depthTextureFormat = .depth32Float; d.motionTextureFormat = .rg16Float
-        d.requiresPrevColorTexture = true
         guard let effect = d.makeFrameInterpolator(device:device),
               let texture = try? targetTexture(device,.rgba16Float,size.outWidth,size.outHeight) else { return nil }
         fx = effect; image = texture
@@ -70,10 +69,8 @@ private final class Interpolation {
         fx.motionVectorScaleX = 1; fx.motionVectorScaleY = 1
         fx.colorTexture = current; fx.prevColorTexture = view.reset ? current : previous
         fx.depthTexture = depth; fx.motionTexture = motion; fx.outputTexture = image
-        fx.contentWidth = current.width; fx.contentHeight = current.height
         fx.nearPlane = 0.05; fx.farPlane = 480
         fx.fieldOfView = view.vertical; fx.aspectRatio = Float(current.width)/Float(current.height)
-        fx.viewToClipMatrix = view.projection; fx.worldToViewMatrix = view.view
         fx.jitterOffsetX = view.jitter.x; fx.jitterOffsetY = view.jitter.y
         fx.isDepthReversed = false; fx.shouldResetHistory = view.reset; fx.deltaTime = view.dt
         fx.encode(commandBuffer:cb)

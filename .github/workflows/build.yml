@@ -47,12 +47,16 @@ jobs:
             build 2>&1 | tee build.log
       - name: Validate unsigned device package
         run: bash Scripts/package.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: MedalightRT-IPA
           path: MedalightRT.ipa
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - name: Simulator launch and raster smoke check
+        timeout-minutes: 6
+        continue-on-error: true
+        run: bash Scripts/smoke.sh
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: Diagnostics
@@ -60,3 +64,5 @@ jobs:
             build.log
             Config/Info.plist
             validation.log
+            menu.png
+            observatory.png

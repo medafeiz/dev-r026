@@ -10,6 +10,15 @@ struct MedalightRTApp: App {
         WindowGroup {
             Root(game:game)
                 .preferredColorScheme(.dark)
+                .onAppear {
+                    #if targetEnvironment(simulator)
+                    if CommandLine.arguments.contains("--observatory") {
+                        game.options = .profile(.low)
+                        var terrain = Terrain(); terrain.kind = .observatory
+                        game.start(Save("Smoke test",terrain))
+                    }
+                    #endif
+                }
                 .statusBarHidden()
                 .persistentSystemOverlays(.hidden)
                 .onChange(of:phase) { _,new in
@@ -183,7 +192,8 @@ private struct Root: View {
 
 private struct Inventory: View {
     @ObservedObject var game: Game
-    @State private var query = "", category = "All"
+    @State private var query = ""
+    @State private var category = "All"
     var body: some View {
         VStack {
             HStack {
@@ -220,7 +230,8 @@ private struct Inventory: View {
 
 private struct HUD: View {
     @ObservedObject var game: Game
-    @State private var stick = CGSize.zero, drag = CGSize.zero
+    @State private var stick = CGSize.zero
+    @State private var drag = CGSize.zero
     @State private var sprint = false
     private var size: CGFloat { CGFloat(game.options.size) }
     var body: some View {
