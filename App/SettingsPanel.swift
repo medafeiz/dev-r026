@@ -86,7 +86,14 @@ struct SettingsPanel: View {
                 "Requires iOS 26 and MetalFX interpolation support.").font(.caption)
             toggle("Extended dynamic range",\.hdr).disabled(!cap.edr)
             if !cap.edr { Text("No display headroom for HDR.").font(.caption) }
-            count("View distance in chunks",\.distance,2...16)
+            count("Full terrain · chunks",\.distance,2...16)
+            Stepper("Simulation · \(o.detail.simulation)",value:Binding(get:{o.detail.simulation},
+                set:{game.options.simulationChunks = $0}),in:1...o.distance)
+            Stepper("Ray geometry · \(o.detail.ray)",value:Binding(get:{o.detail.ray},
+                set:{game.options.rayChunks = $0}),in:o.distance...20)
+            Stepper("Horizon · \(o.detail.horizon)",value:Binding(get:{o.detail.horizon},
+                set:{game.options.horizonChunks = $0}),in:o.detail.ray...26)
+            Text("Detailed terrain is always available to rays. Distant terrain uses coarser surfaces. The horizon includes the full ray range.").font(.caption)
             toggle("Proactive thermal pacing",\.automatic)
             Text("Proactive mode caps at 30 FPS in fair heat. Serious heat caps at 20 FPS even in manual mode. Critical heat saves and pauses until safe.").font(.caption)
         }

@@ -26,15 +26,24 @@ final class Geometry {
     // Outside the legal terrain domain. Dynamic bodies share a separate
     // primitive structure so moving joints never dirty a terrain BLAS.
     private let actors = Tile(Int32.max,Int32.max)
+    private let outer = Tile(Int32.max,0)
+    private var distant: Batch?
+    private let terrainQueue = DispatchQueue(label:"Medalight.horizon",qos:.utility)
+    private var cache = HorizonCache()
+    private var building = false
+    private var nextRing: (HorizonRequest,HorizonMesh)?
+    private var currentRing: HorizonRequest?
+    private(set) var proxyCount = 0
+    private(set) var fillingAcceleration = false
     private var actorTime = -1.0
     private var showedPlayer = false
     var meshes: [Tile:Batch] = [:]
     var invalid = true
     #if !targetEnvironment(simulator)
     var scene: MTLAccelerationStructure?
-    var bytes: Int { meshes.values.reduce(0) { $0+$1.vertices.length+($1.blas?.size ?? 0) } }
+    var bytes: Int { meshes.values.reduce(distant?.vertices.length ?? 0) { $0+$1.vertices.length+($1.blas?.size ?? 0) } }
     #else
-    var bytes: Int { meshes.values.reduce(0) { $0+$1.vertices.length } }
+    var bytes: Int { meshes.values.reduce(distant?.vertices.length ?? 0) { $0+$1.vertices.length } }
     #endif
     let device: MTLDevice
     private var trimmedEpoch = -1
@@ -49,9 +58,45 @@ final class Geometry {
     func trim(_ world: World) {
         guard trimmedEpoch != world.streamEpoch else { return }
         trimmedEpoch = world.streamEpoch
-        for key in meshes.keys where key != actors && world.chunks[key] == nil {
+        for key in meshes.keys where key != actors && key != outer && world.chunks[key] == nil {
             meshes[key] = nil
             invalid = true
+        }
+    }
+    func purgeDistant(_ world: World) {
+        if currentRing != nil || nextRing != nil || building {
+            if meshes[outer] != nil { invalid = true }
+            meshes[outer] = nil; distant = nil; currentRing = nil; nextRing = nil
+            cache = HorizonCache(); proxyCount = 0; building = false
+        }
+        trim(world)
+    }
+    func horizon(_ world: World,_ detail: DetailRanges) throws {
+        if detail.horizon == detail.full { purgeDistant(world); return }
+        if currentRing?.epoch == world.streamEpoch && currentRing?.detail == detail { return }
+        if let (request,mesh) = nextRing {
+            nextRing = nil
+            if request.epoch == world.streamEpoch && request.detail == detail {
+                guard mesh.bytes<=32*1024*1024, admits(mesh.bytes) else { throw RenderFailure("Horizon allocation limit") }
+                let ray = mesh.traced.isEmpty ? nil : try Batch(device,mesh.traced)
+                let far = mesh.distant.isEmpty ? nil : try Batch(device,mesh.distant)
+                // Hand off the two bands together before retiring the previous terrain.
+                meshes[outer] = ray; distant = far; proxyCount = mesh.tiles
+                currentRing = request; invalid = true
+                trim(world)
+                return
+            }
+        }
+        guard !building else { return }
+        building = true
+        let request = world.horizonRequest(detail)
+        let edits = world.index, terrain = world.save.terrain, worker = cache
+        terrainQueue.async { [weak self] in
+            let mesh = worker.build(request,terrain:terrain,edits:edits)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.cache === worker else { return }
+                self.building = false; self.nextRing = (request,mesh)
+            }
         }
     }
     func animate(_ world: World,eye: V3,now: Double,mode: CameraMode) throws {
@@ -65,14 +110,14 @@ final class Geometry {
         if visible { model.explorer(player,world.pose,time:time) }
         for a in animals {
             let squared = simd_distance_squared(eye,a.position)
-            if squared<48*48 { model.animal(a,time:time,detailed:squared<22*22) }
+            let radius = Float(16*world.simulationChunks)
+            if squared<radius*radius { model.animal(a,time:time,detailed:squared<22*22) }
         }
         guard !model.vertices.isEmpty || meshes[actors] != nil else { return }
         meshes[actors] = model.vertices.isEmpty ? nil : try Batch(device,model.vertices)
         invalid = true
     }
     func ingest(_ world: World) -> Bool {
-        trim(world)
         if !world.ready.isEmpty {
             let (key,data) = world.ready[0]
             if data.isEmpty { meshes[key] = nil }
@@ -89,6 +134,7 @@ final class Geometry {
     #if !targetEnvironment(simulator)
     func invalidateAcceleration() {
         scene = nil
+        fillingAcceleration = false
         for m in meshes.values { m.blas = nil }
         invalid = true
     }
@@ -107,7 +153,9 @@ final class Geometry {
     }
     func update(_ cb: MTLCommandBuffer, enabled: Bool) throws -> Bool {
         guard enabled else {
+            if scene == nil && !fillingAcceleration && !invalid { return false }
             scene = nil
+            fillingAcceleration = false
             for m in meshes.values { m.blas = nil }
             invalid = false
             return false
@@ -116,7 +164,7 @@ final class Geometry {
         scene = nil
         var built = 0
         for mesh in meshes.values where mesh.blas == nil {
-            guard built < 2 else { return false }
+            guard built < 2 else { fillingAcceleration = true; return false }
             let g = MTLAccelerationStructureTriangleGeometryDescriptor()
             g.vertexBuffer = mesh.vertices
             g.vertexFormat = .float3
@@ -131,7 +179,7 @@ final class Geometry {
             mesh.blas = try build(desc,cb)
             built += 1
         }
-        invalid = false
+        invalid = false; fillingAcceleration = false
         let list = meshes.values.compactMap(\.blas)
         if list.isEmpty { return false }
         // MTLAccelerationStructureInstanceDescriptor uses a packed 4x3 affine transform.
@@ -164,7 +212,7 @@ final class Geometry {
         let row0 = m.transpose.columns.0, row1 = m.transpose.columns.1
         let row2 = m.transpose.columns.2, row3 = m.transpose.columns.3
         let planes = [row3+row0,row3-row0,row3+row1,row3-row1,row2,row3-row2]
-        for (key,mesh) in meshes where key != actors {
+        for (key,mesh) in meshes where key != actors && key != outer {
             let center = V4(Float(key.x*16+8),128,Float(key.y*16+8),1)
             let outside = planes.contains { plane in
                 let radius = 8*(abs(plane.x)+abs(plane.z))+128*abs(plane.y)
@@ -174,7 +222,7 @@ final class Geometry {
             enc.setVertexBuffer(mesh.vertices,offset:0,index:0)
             enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:mesh.count)
         }
-        if let mesh = meshes[actors] {
+        for mesh in [meshes[actors],meshes[outer],distant].compactMap({ $0 }) {
             enc.setVertexBuffer(mesh.vertices,offset:0,index:0)
             enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:mesh.count)
         }

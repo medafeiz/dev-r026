@@ -150,6 +150,37 @@ box[Cell(2,10,2)] = .turf
 precondition(box.mesh().count > 36)
 precondition(verifyQuads(box.mesh())==94)
 print("PASS shared quad diagonals, perpendicular edges, bounds and surface area")
+func verifyHorizon() {
+    var options = Options()
+    options.distance = 3
+    options.simulationChunks = 2; options.rayChunks = 6; options.horizonChunks = 10
+    let ranges = options.detail
+    precondition(ranges.simulation==2 && ranges.ray==6 && ranges.horizon==10)
+    let request = HorizonRequest(center:.zero,detail:ranges,epoch:1,detailed:[.zero])
+    precondition(request.spacing(.zero,previous:nil)==nil)
+    precondition(request.spacing(Tile(5,0),previous:2)==2 && request.spacing(Tile(5,0),previous:4)==4)
+    precondition(request.spacing(Tile(10,0),previous:nil)==8)
+    precondition(request.spacing(Tile(11,0),previous:nil)==nil)
+    precondition(request.spacing(Tile(120000,-120000),previous:nil)==nil)
+    var terrain = Terrain()
+    terrain.kind = .flat; terrain.seed = 1
+    let cache = HorizonCache()
+    let far = cache.build(request,terrain:terrain,edits:[:])
+    precondition(far.tiles==316 && far.traced.count==112*6 && far.distant.count==204*6)
+    precondition(verifyQuads(far.traced)==112*256 && verifyQuads(far.distant)==204*256)
+    let at = Cell(-63,80,2)
+    let edited = cache.build(request,terrain:terrain,edits:[tile(at):[at:.bark]])
+    precondition(edited.traced.contains { $0.y==81 && ((Int($0.w)>>3)&255)==Int(Block.bark.rawValue) })
+    let again = cache.build(request,terrain:terrain,edits:[:])
+    precondition(again.traced==far.traced && again.distant==far.distant)
+    terrain.kind = .islands
+    let coarse = HorizonCache.surface(Tile(-13,9),terrain:terrain,spacing:4,edits:[:])
+    precondition(verifyQuads(coarse)>256 && coarse.contains { $0.y==0 })
+    options.horizonChunks = 2; options.rayChunks = 2; options.simulationChunks = 12
+    precondition(options.detail.horizon==3 && options.detail.ray==3 && options.detail.simulation==3)
+    print("PASS separate LOD rings, hysteresis, area coverage, skirts and proxy edit invalidation")
+}
+verifyHorizon()
 print("PASS two-axis meshing: flat 6 vertices, rectangular solid 36, material boundary preserved")
 for plant in [Block.flower,.grass,.leaves] {
     var cut = Chunk(.zero)
@@ -438,6 +469,7 @@ for automatic in [false,true] {
     precondition(!at(10,.nominal).pause && at(10,.nominal).cap == 20)
     let pressure = at(20,.nominal,true)
     precondition(pressure.trim && !pressure.pause && pressure.options.distance == 2 && pressure.cap == 60)
+    precondition(pressure.options.detail.ray==2 && pressure.options.detail.horizon==2)
     precondition(pressure.options.rt && pressure.options.interpolate && pressure.options.bounces == 2)
     precondition(at(21,.nominal).options.distance == 6)
     let raster = policy.plan(requested,hardware:false,interpolation:true,display:60,heat:.nominal,pressure:false,now:30)

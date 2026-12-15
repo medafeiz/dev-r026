@@ -146,6 +146,11 @@ final class World {
     private var nearby = [Tile]()
     private var center: Tile?
     private var radius = 0
+    var simulationChunks = 3
+    func simulated(_ p: Cell) -> Bool {
+        let delta = tile(p) &- tile(cell(save.player.position))
+        return abs(delta.x)<=simulationChunks && abs(delta.y)<=simulationChunks && chunks[tile(p)] != nil
+    }
     private(set) var streamEpoch = 0
     var ready: [(Tile,[V4])] = []
     var message = ""
@@ -156,7 +161,11 @@ final class World {
     private var cropTime: Float = 0
     private var animalTime: Float = 0
     private(set) var pose = AvatarPose()
-    private var index: [Tile:[Cell:Block]] = [:]
+    private(set) var index: [Tile:[Cell:Block]] = [:]
+    func horizonRequest(_ detail: DetailRanges) -> HorizonRequest {
+        HorizonRequest(center:center ?? tile(cell(save.player.position)),detail:detail,
+                       epoch:streamEpoch,detailed:Set(nearby))
+    }
     private var changedRegions = [Tile:(Cell,Cell)]()
     private var lightCells = [Tile:Set<Cell>]()
     private var lightOrigin: Cell?
@@ -239,6 +248,7 @@ final class World {
         let here = tile(cell(save.player.position))
         if radius != range || center != here {
             streamEpoch &+= 1
+            let retain = radius == range && range>2
             center = here; radius = range
             nearby = []
             let r = Int32(range)
@@ -247,7 +257,18 @@ final class World {
                     nearby.append(here &+ Tile(x,z))
                 }
             }
-            func distance(_ p: Tile) -> Int32 { let d = p &- here; return d.x*d.x+d.y*d.y }
+            func distance(_ p: Tile) -> Int32 {
+                let d = p &- here
+                if abs(d.x)>r+1 || abs(d.y)>r+1 { return .max }
+                return d.x*d.x+d.y*d.y
+            }
+            // Keep already resident tiles for one extra ring. Do not preload that ring.
+            if retain {
+                for key in chunks.keys {
+                    let d = distance(key)
+                    if d>r*r && d<=(r+1)*(r+1) { nearby.append(key) }
+                }
+            }
             nearby.sort { distance($0) < distance($1) }
             let keep = Set(nearby)
             chunks = chunks.filter { keep.contains($0.key) }
@@ -376,7 +397,7 @@ final class World {
         save.flow.removeFirst(batch.count)
         queued.subtract(batch)
         for p in batch {
-            guard chunks[tile(p)] != nil else { enqueue(p); continue }
+            guard simulated(p) else { enqueue(p); continue }
             let b = read(p)
             guard b == .air || b == .water else { continue }
             if b == .water && save.water?[p] == nil {
@@ -418,7 +439,7 @@ final class World {
         if animalTime >= 0.1 {
             animalTime -= 0.1
             var herd = save.fauna ?? Fauna()
-            herd.tick(player.position,terrain:save.terrain,read:read)
+            herd.tick(player.position,terrain:save.terrain,radius:Float(simulationChunks*16),read:read)
             save.fauna = herd
         }
         if save.survival != nil {

@@ -18,13 +18,16 @@ struct Options: Codable, Equatable {
     var preset = Preset.custom
     var rt = true, path = false, gi = true, reflections = true, transmission = true, shadows = true, ao = false
     var bounces = 2, giSPP: Float = 1, giDiv = 2, giRange: Float = 48, intensity: Float = 1
-    var history = 0, adaptive = true
+    var history = 0, adaptive = false
     var specBounces = 1, specSPP: Float = 1, specDiv = 2, specRange: Float = 64, cutoff: Float = 0.55
     var interfaces = 4, caustics = 1
     var shadowSPP = 1, shadowRange: Float = 64, sunSize: Float = 0.53, colored = true
     var radius: Float = 2, aoSPP = 2
     var scaling = Scaling.spatial, quality = Quality.performance, output = 1080, dynamic = false, interpolate = true
     var fps = 30, distance = 4, automatic = true, debug = false
+    // Missing keys migrate old saves and named presets without changing their full-detail radius.
+    var simulationChunks: Int?, rayChunks: Int?, horizonChunks: Int?
+    var detail: DetailRanges { DetailRanges(self) }
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0
     var bloom = true, motion = false, focus = false, vignette = true, grain = false, hdr = false
     var normals = true, parallax = false, linear = false, mip = true, aniso = 1
@@ -53,7 +56,9 @@ struct Options: Codable, Equatable {
               rates.contains(o.giSPP), rates.dropLast().contains(o.specSPP),
               [1,2,4].contains(o.giDiv), [1,2,4].contains(o.specDiv),
               (2...8).contains(o.interfaces), (1...8).contains(o.shadowSPP), (1...8).contains(o.aoSPP),
-              (2...16).contains(o.distance), [720,1080].contains(o.output), caps.contains(o.fps),
+              (2...16).contains(o.distance), (1...16).contains(o.simulationChunks ?? 3),
+              (2...20).contains(o.rayChunks ?? 7), (2...26).contains(o.horizonChunks ?? 14),
+              [720,1080].contains(o.output), caps.contains(o.fps),
               [1,2,4,8].contains(o.aniso), (50...110).contains(o.fov), (0.3...3).contains(o.sensitivity),
               (0.7...1.4).contains(o.size), (0...64).contains(o.history), (0...1).contains(o.cutoff),
               (0...4).contains(o.intensity), (0...5).contains(o.sunSize), (0.1...10).contains(o.radius),

@@ -143,7 +143,7 @@ extension World {
     }
     func tend(_ dt: Float) {
         guard let crops = save.survival?.crops,!crops.isEmpty else { return }
-        for (p,age) in crops where chunks[tile(p)] != nil {
+        for (p,age) in crops where simulated(p) {
             let soil = p &- Cell(0,1,0)
             if read(p) != .seedling || read(soil) != .tilledSoil {
                 save.survival?.crops[p] = nil

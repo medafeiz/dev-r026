@@ -233,7 +233,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
     Atlas atlas={tex,smp,lights,faces};
-    if(f.params.w>0 && (code&524288u)==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
+    // Dynamic fragments and the outer raster horizon retain their primary depth.
+    if(f.params.w>0 && (code&(524288u|4194304u))==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
     float3 albedo=0;
     float3 c=0;

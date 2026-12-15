@@ -39,12 +39,12 @@ struct Fauna: Codable {
     private var spawnAttempt: UInt32 = 0
     var valid: Bool { animals.count<=Self.capacity && animals.allSatisfy(\.valid) }
 
-    mutating func tick(_ player: V3,terrain: Terrain,read: (Cell)->Block) {
+    mutating func tick(_ player: V3,terrain: Terrain,radius: Float = 48,read: (Cell)->Block) {
         step &+= 1
         for i in animals.indices {
             var a = animals[i]
             let range = simd_distance_squared(a.position,player)
-            if range>48*48 { continue }
+            if range>radius*radius { continue }
             let stride: UInt32 = range<16*16 ? 1 : range<32*32 ? 2 : 4
             if (step &+ UInt32(i))%stride != 0 { continue }
             let dt = Float(stride)*0.1
@@ -79,7 +79,8 @@ struct Fauna: Codable {
             animals[i] = a
         }
         guard step%14==1 && terrain.kind != .observatory && terrain.kind != .laboratory else { return }
-        animals.removeAll { !$0.raised && simd_distance_squared($0.position,player)>80*80 }
+        let retire = max(80,radius+16)
+        animals.removeAll { !$0.raised && simd_distance_squared($0.position,player)>retire*retire }
         guard animals.count<=Self.capacity-2 else { return }
         spawnAttempt &+= 1
         let center = cell(player)

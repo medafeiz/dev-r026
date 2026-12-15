@@ -29,7 +29,10 @@ struct RenderPolicy {
         let proactive = heat == .fair && requested.automatic
         let cap = min(desired,ceiling,hot ? 20 : proactive ? 30 : Int.max)
         let trim = pressure || unsafe
-        if trim { o.distance = min(o.distance,2) }
+        if trim {
+            o.distance = min(o.distance,2)
+            o.horizonChunks = o.distance; o.rayChunks = o.distance
+        }
         return RenderPlan(options:o,cap:cap,trim:trim,pause:unsafe,limitedByHeat:hot || proactive,
                           limitedByDisplay:desired > ceiling && ceiling == cap)
     }

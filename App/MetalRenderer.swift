@@ -179,8 +179,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         jittered.columns.2.x = j.x*2/w; jittered.columns.2.y = -j.y*2/h
         let view = viewMatrix(camera,state.player.forward)
         let clip = jittered*view
-        let range = Float(o.distance*16)
-        var ortho = simd_float4x4(diagonal:V4(1/range,1/range,-1/640,1))
+        let range = Float(o.detail.horizon*16)
+        let shadowRange = Float(o.distance*16)
+        var ortho = simd_float4x4(diagonal:V4(1/shadowRange,1/shadowRange,-1/640,1))
         ortho.columns.3.z = 0.5
         let lightClip = ortho*viewMatrix(camera,-light)
         let old = reset ? nil : previous
@@ -369,13 +370,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         let plan = policy.plan(game.options,hardware:game.features.hardware,
             interpolation:game.features.interpolation,display:maxHz,heat:Heat(rawValue:state.rawValue) ?? .critical,
             pressure:game.pressure,now:now)
-        if plan.trim { world.stream(plan.options.distance); p.geometry.trim(world) }
+        if plan.trim { world.stream(plan.options.distance); p.geometry.purgeDistant(world) }
         if plan.pause {
             pending = nil
             game.suspend("Critical temperature. Cooling down.",seconds:5)
             return
         }
         // Tick independently of the rendered FPS cap, interpolation and GPU back pressure.
+        world.simulationChunks = plan.options.detail.simulation
         game.updateCamera(now)
         if tickCut != game.cut { tickCut = game.cut; tickClock = TickClock() }
         let steps = tickClock.count(at:now)
@@ -445,8 +447,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             let uniformReset = lastCut != game.cut || previous == nil
             lastCut = game.cut
             let scene = p.geometry
-            let uploadKey = world.ready.first?.0
-            guard scene.ingest(world) else { game.reduceMemory(); stop("Geometry allocation failed"); return }
+            let drain = o.rt && scene.fillingAcceleration
+            let uploadKey = drain ? nil : world.ready.first?.0
+            if !drain {
+                try scene.horizon(world,o.detail)
+                guard scene.ingest(world) else { game.reduceMemory(); stop("Geometry allocation failed"); return }
+            }
             world.meshUploaded(uploadKey)
             world.refreshLights()
             let avatar = world.save.player
@@ -457,7 +463,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             } else if game.cameraMode == .photo, let photo = game.camera.photo {
                 stateForView.player = photo; eye = photo.eyes
             }
-            try scene.animate(world,eye:eye,now:now,mode:game.cameraMode)
+            if !drain { try scene.animate(world,eye:eye,now:now,mode:game.cameraMode) }
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
             let ready = try scene.update(cb,enabled:o.rt)
@@ -543,7 +549,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let presentation = "\(s) presented · \(g) generated/s"
                 #endif
                 let info = "\(r) rendered · \(presentation)\n\(ms)\n\(label)\n" +
-                    "\(world.chunks.count) loaded · \(scene.meshes.count) meshes · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
+                    "\(world.chunks.count) loaded · \(scene.proxyCount) proxy tiles · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
+                    "Simulation \(o.detail.simulation) · detail \(o.distance) · ray \(o.rt ? o.detail.ray : 0) · horizon \(o.detail.horizon)\n" +
                     "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
                     "Active \(o.distance) chunks · GI \(o.gi ? o.bounces : 0)b \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)\n" +
                     "FG requested \(game.options.interpolate) · active \(t.generated != nil) · render cap \(cap)"
