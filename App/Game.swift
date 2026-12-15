@@ -74,6 +74,20 @@ final class Game: ObservableObject {
     @Published var session = UUID()
     @Published var active = true
     var pad = Controls()
+    private(set) var measuring = false
+    private var preProbeOptions: Options?
+    func beginProbe() {
+        guard world == nil else { return }
+        measuring = true
+        preProbeOptions = options
+        options = Options()
+        options.debug = true; options.adaptive = false
+        options.interpolate = !CommandLine.arguments.contains("--probe-no-fg")
+        var terrain = Terrain()
+        terrain.kind = .observatory; terrain.seed = 1
+        start(Save("Camera validation",terrain))
+        record("T15 Observatory seed 1 · 60s static then 30s motion loop · FG requested \(options.interpolate)")
+    }
     var cut = 0
     private var pressureUntil = 0.0
     private var resumeAfter = 0.0
@@ -132,6 +146,11 @@ final class Game: ObservableObject {
     func leaveWorld() {
         pause()
         if let change { options = change.before; self.change = nil }
+        if measuring {
+            measuring = false
+            options = preProbeOptions ?? .profile(.medium)
+            preProbeOptions = nil
+        }
         world = nil; panel = .worlds; refresh()
     }
     func note(_ text: String) {
@@ -180,7 +199,7 @@ final class Game: ObservableObject {
         saveWorld()
     }
     func saveWorld() {
-        guard let snapshot = world?.save else { return }
+        guard !measuring, let snapshot = world?.save else { return }
         if saving { pendingSave = snapshot; return }
         saving = true
         if saveTask == .invalid {

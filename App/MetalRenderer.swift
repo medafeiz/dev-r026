@@ -23,7 +23,7 @@ struct MetalView: UIViewRepresentable {
 
 private struct Frame {
     var clip, inverse, last, light: simd_float4x4
-    var eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter: V4
+    var eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit: V4
 }
 
 private final class Pipelines {
@@ -108,6 +108,27 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var nextRender = 0.0
     private var applied = ""
     private var metrics = FrameMetrics()
+    private var probeStart: Double?
+    #if targetEnvironment(simulator)
+    private var smokeSession: UUID?
+    private var smokePass = 0
+    private func verifyLiveChange() {
+        guard CommandLine.arguments.contains("--observatory"), !game.paused, game.change == nil,
+              let world = game.world, !world.chunks.isEmpty, smokePass < 3 else { return }
+        if smokeSession == nil { smokeSession = game.session }
+        guard smokeSession == game.session else { game.record("T03 session replaced"); return }
+        smokePass += 1
+        if smokePass == 3 {
+            game.record("T03 preserved world through 720-1080-720 raster swaps")
+            return
+        }
+        game.pause()
+        game.editOptions()
+        game.options.output = smokePass == 1 ? 1080 : 720
+        game.options.linear.toggle()
+        game.applyOptions()
+    }
+    #endif
     private var then = CACurrentMediaTime(), start = CACurrentMediaTime()
     private var rendered = 0, shown = 0, generated = 0, gpuMS = 0.0, cpuMS = 0.0, fxMS = 0.0, interpMS = 0.0
     init(_ game: Game) { self.game = game }
@@ -150,7 +171,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         ortho.columns.3.z = 0.5
         let lightClip = ortho*viewMatrix(camera,-light)
         let old = reset ? nil : previous
-        let target = world.save.player.target(world.read)?.hit ?? Cell(-1,-999,-1)
+        let target = game.measuring ? Cell(-1,-999,-1) : (state.player.target(world.read)?.hit ?? Cell(-1,-999,-1))
         let gain = o.autoExposure ? 1.7-0.68*daylight : o.exposure
         let f = Frame(clip:clip,inverse:clip.inverse,last:old?.clip ?? clip,light:lightClip,
             eye:V4(camera,flag(o.normals)),sun:V4(light,lux),
@@ -165,7 +186,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
-            jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0))
+            jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation)
         return (f,ViewState(view:view,projection:proj,jitter:j,vertical:2*atan(1/y)*180/Float.pi,dt:dt,reset:reset))
     }
 
@@ -271,6 +292,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                     self.previousTargets = nil
                     self.staging = nil
                 }
+                #if targetEnvironment(simulator)
+                if stage == 3 { self.verifyLiveChange() }
+                #endif
                 switch stage {
                 case 0: self.gpuMS = elapsed; self.rendered += 1
                 case 1: self.fxMS = elapsed
@@ -329,7 +353,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // Tick independently of the rendered FPS cap, interpolation and GPU back pressure.
         if tickCut != game.cut { tickCut = game.cut; tickClock = TickClock() }
         let steps = tickClock.count(at:now)
-        if world.chunks[tile(cell(world.save.player.position))] != nil {
+        if !game.measuring && world.chunks[tile(cell(world.save.player.position))] != nil {
             for _ in 0..<steps { world.update(Float(TickClock.step),game.pad.consume()) }
         }
         if let frame = pending, lastCut == game.cut {
@@ -381,8 +405,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             let uniformReset = lastCut != game.cut || previous == nil
             lastCut = game.cut
             let scene = p.geometry
-            let uploading = !world.ready.isEmpty
+            let uploadKey = world.ready.first?.0
             guard scene.ingest(world) else { game.reduceMemory(); stop("Geometry allocation failed"); return }
+            world.meshUploaded(uploadKey)
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
             let ready = try scene.update(cb,enabled:o.rt)
@@ -393,11 +418,19 @@ final class Renderer: NSObject, MTKViewDelegate {
             #else
             scene.invalid = false
             #endif
-            let player = world.save.player, eye = player.camera(world.read)
+            var stateForView = world.save
+            if game.measuring {
+                if probeStart == nil && world.chunks.count >= 49 && world.ready.isEmpty {
+                    probeStart = now
+                    game.record("T15 warmed · starting camera timer")
+                }
+                stateForView.player = CameraProbe.pose(now-(probeStart ?? now))
+            }
+            let player = stateForView.player, eye = player.camera(world.read)
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
             let reset = uniformReset || (previous?.params.w ?? 0) != flag(o.path)
                 || simd_distance(oldPosition,eye)>3
-            let (uniform,camera) = uniforms(world.save,eye,world,t,o,dt,reset)
+            let (uniform,camera) = uniforms(stateForView,eye,world,t,o,dt,reset)
             let i = index%2
             try encode(p,t,cb,o,uniform,player,eye,i)
             busy += 1
@@ -433,7 +466,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             #endif
             cpuMS = (CACurrentMediaTime()-now)*1000
             if uniformReset { metrics = FrameMetrics() }
-            metrics.record(uniformReset ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploading)
+            metrics.record(uniformReset ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploadKey != nil)
             previous = uniform; index += 1
             if stableSince == 0 { stableSince = now }
             if now-stableSince >= 10 && retry.failures > 0 { retry = RetryWindow() }

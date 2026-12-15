@@ -11,6 +11,10 @@ struct MedalightRTApp: App {
             Root(game:game)
                 .preferredColorScheme(.dark)
                 .onAppear {
+                    if CommandLine.arguments.contains("--validation-flight") {
+                        game.beginProbe()
+                        return
+                    }
                     #if targetEnvironment(simulator)
                     if CommandLine.arguments.contains("--observatory") {
                         game.options = .profile(.low)
@@ -175,7 +179,7 @@ private struct Root: View {
             Text("World paused").font(.caption).foregroundStyle(mint)
             HStack {
                 Button("Resume",systemImage:"play.fill") { game.resume() }
-                Button("Settings",systemImage:"gear") { game.editOptions() }
+                Button("Settings",systemImage:"gear") { game.editOptions() }.disabled(game.measuring)
                 Button("Save & exit") { game.leaveWorld() }
             }
             if FileManager.default.fileExists(atPath:game.logs.path) { ShareLink("Export log",item:game.logs) }
@@ -318,6 +322,6 @@ private struct HUD: View {
         }
     }
     func edit(_ place: Bool) {
-        if let b = game.world?.interact(place:place) { game.audio.play(b); game.cut += 1 }
+        if let b = game.world?.interact(place:place) { game.audio.play(b) }
     }
 }

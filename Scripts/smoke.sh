@@ -30,5 +30,7 @@ if test -f "$data/Documents/Medalight.log"; then
   cat "$data/Documents/Medalight.log"
   cp "$data/Documents/Medalight.log" simulator.log
 fi
+grep -Fq 'T03 preserved world through 720-1080-720 raster swaps' simulator.log
+grep -Fq 'Raster' simulator.log
 find "$data/Library/Application Support/Worlds" -name '*.world' | grep -q world
 xcrun simctl terminate "$phone" "$id"

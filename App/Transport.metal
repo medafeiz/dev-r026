@@ -209,14 +209,21 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         Surface s=material(h,-d,atlas,f);
         c=lighting(s,-d,scene,atlas,shadow,f,seed,true);
         int ng=budget(f.gi,tid,f), nr=budget(f.spec,tid,f);
-        albedo=diffuse(s)*exp(-absorption(uint(f.medium.z))*h.t);
+        float3 cameraWeight=exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
+        albedo=diffuse(s)*cameraWeight;
         if(ng>0 && peak(albedo)>0) {
             for(int i=0;i<ng;i++) g.rgb+=indirect(s,-d,scene,atlas,shadow,f,seed,true);
             g=float4(g.rgb/float(ng),1);
         }
-        if(nr>0) {
+        // Total internal reflection is already followed at full energy by through().
+        uint m=uint(f.medium.z);
+        uint next=dot(d,s.axis)<0 ? s.id : s.outside;
+        float eta=ior(m)/ior(next);
+        float cosine=dot(d,s.n);
+        bool internal=clearBlock(s.id) && f.limits.z>0 && eta*eta*(1-cosine*cosine)>1;
+        if(nr>0 && !internal) {
             for(int i=0;i<nr;i++) r.rgb+=glossy(s,-d,scene,atlas,shadow,f,seed);
-            r=float4(r.rgb/float(nr),1);
+            r=float4(cameraWeight*r.rgb/float(nr),1);
         }
         if(f.gi.x==0) {
             float ao=1;

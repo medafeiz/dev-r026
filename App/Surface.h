@@ -4,7 +4,7 @@ using namespace metal;
 
 struct Frame {
     float4x4 clip, inverseClip, lastClip, lightClip;
-    float4 eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter;
+    float4 eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit;
 };
 // params = frame number, history cap, reset, path
 // gi/spec = bounces, samples, divisor, range
@@ -62,7 +62,7 @@ static inline float3 decodeSRGB(float3 c) {
 }
 static inline float ior(uint m) { return m==10 ? 1.333 : m==11 ? 1.51 : m==12 ? 1.62 : 1; }
 static inline float3 absorption(uint m) {
-    return m==10 ? float3(0.27,0.085,0.038) : m==12 ? float3(0.04,0.45,1.42) :
+    return m==10 ? float3(0.14,0.046,0.021) : m==12 ? float3(0.04,0.45,1.42) :
            m==11 ? float3(0.055,0.018,0.012) : float3(0);
 }
 static inline float3 haze(float3 color,uint m,float d) {
@@ -92,7 +92,8 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
     if (id==10 && abs(axis.y)>0.5) {
         n=normalize(n+float3(0.065*sin(h.p.x*3.7+f.sky.z*1.9),0,0.049*cos(h.p.z*4.2-f.sky.z*1.5)));
     }
-    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,mer.g*6,clearBlock(id) ? base.a : 1.f,id,(h.code>>8u)&31u};
+    float opacity=clearBlock(id) ? min(base.a,id==10 ? 0.07f : 0.10f) : 1.f;
+    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,mer.g*6,opacity,id,(h.code>>8u)&31u};
 }
 static inline float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
 static inline float3 f0(Surface s) {
@@ -150,13 +151,16 @@ static inline float visibilityMap(float3 p,depth2d<float> shadow,constant Frame 
     constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
     return shadow.sample_compare(cmp,uv,q.z-0.001,level(0));
 }
+static inline float atmosphericLoss(Hit h,constant Frame &f) {
+    float amount=smoothstep(f.medium.w*0.63,f.medium.w,h.t);
+    return f.sky.y>0 ? max(amount,1-exp(-h.t*0.009f)) : amount;
+}
 static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<float> shadow) {
     float3 air=skyLight(d,f,false);
-    float amount=smoothstep(f.medium.w*0.63,f.medium.w,h.t);
+    float amount=atmosphericLoss(h,f);
     if(f.sky.y>0) {
         float inscatter=0;
         for(int i=0;i<6;i++) inscatter+=visibilityMap(f.eye.xyz+d*h.t*(i+0.5)/6,shadow,f)/6;
-        amount=max(amount,1-exp(-h.t*0.009));
         air+=inscatter*sunlight(f)*powr(saturate(dot(d,f.sun.xyz)),8.f)*0.14;
     }
     float3 edge=abs(h.p-f.target.xyz-0.5);

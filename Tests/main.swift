@@ -6,6 +6,10 @@ for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }
 precondition(metrics.summary.contains("n=300") && metrics.uploads == 200)
 precondition(metrics.summary.contains("250.0/385.0/397.0"))
 print("PASS bounded real-frame percentiles")
+let initialProbe = CameraProbe.pose(0)
+precondition(initialProbe.position == CameraProbe.pose(60).position)
+precondition(initialProbe.position != CameraProbe.pose(67).position)
+precondition(CameraProbe.pose(67).position == CameraProbe.pose(97).position)
 
 var config = Terrain()
 config.seed = -1729
@@ -114,6 +118,10 @@ func loadAroundPlayer(_ key: Tile) {
 }
 loadAroundPlayer(.zero)
 live.change(Cell(0,57,4),.lamp)
+live.meshUploaded(.zero)
+precondition(live.invalidation == V4(0.5,57.5,4.5,5))
+live.meshUploaded(.zero)
+precondition(live.invalidation == .zero)
 live.change(Cell(1,61,4),.water)
 live.save.flow = [Cell(1,61,4)]
 for _ in 0..<12 { live.update(0.1,Controls()) }

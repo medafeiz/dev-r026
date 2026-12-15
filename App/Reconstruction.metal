@@ -78,7 +78,8 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float4 g=gatherSparse(gi,codes,depth,tid,code,z,f.gi);
     float y=luminanceGI(g.rgb);
     float moment=y*y;
-    if(f.gi.x>0 && code>0 && code<8192 && f.params.z==0 && prev.w>0.001 &&
+    bool changed=f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w;
+    if(f.gi.x>0 && code>0 && code<8192 && !changed && f.params.z==0 && prev.w>0.001 &&
        all(last>0) && all(last<1) && !clearBlock((code>>3u)&31u)) {
         float2 pixel=last*size-0.5;
         int2 corner=int2(floor(pixel));

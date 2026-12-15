@@ -73,6 +73,14 @@ final class World {
     private var walk: Float = 0
     private var liquid: Float = 0
     private var index: [Tile:[Cell:Block]] = [:]
+    private var changedRegions = [Tile:(Cell,Cell)]()
+    private(set) var invalidation = V4.zero
+    func meshUploaded(_ key: Tile?) {
+        invalidation = .zero
+        guard let key, let (a,b) = changedRegions.removeValue(forKey:key) else { return }
+        let radius = 5+simd_distance(V3(a),V3(b))*0.5
+        invalidation = V4((V3(a)+V3(b)+V3(repeating:1))*0.5,radius)
+    }
     init(_ state: Save) {
         save = state
         for (p,b) in state.edits { index[tile(p),default:[:]][p] = b }
@@ -99,6 +107,7 @@ final class World {
             chunks = chunks.filter { keep.contains($0.key) }
             revision = revision.filter { keep.contains($0.key) || busy.contains($0.key) }
             dirty.formIntersection(keep)
+            changedRegions = changedRegions.filter { keep.contains($0.key) }
             ready.removeAll { !keep.contains($0.0) }
         }
         guard ready.count < 3 else { return }
@@ -137,6 +146,8 @@ final class World {
             if chunks[k] != nil || busy.contains(k) {
                 chunks[k]?[p] = block
                 revision[k,default:0] &+= 1
+                let old = changedRegions[k] ?? (p,p)
+                changedRegions[k] = (simd_min(old.0,p),simd_max(old.1,p))
                 dirty.insert(k)
                 ready.removeAll { $0.0 == k }
             }
