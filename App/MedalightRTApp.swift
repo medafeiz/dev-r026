@@ -65,6 +65,7 @@ private struct Root: View {
         ZStack {
             LinearGradient(colors:[Color(red:0.045,green:0.11,blue:0.16),Color(red:0.07,green:0.24,blue:0.26)],
                            startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
+            if game.world == nil { WorldBackdrop() }
             if game.world != nil {
                 MetalView(game:game).id(game.session).ignoresSafeArea()
                 if !game.paused && !game.measuring {
@@ -138,8 +139,12 @@ private struct Root: View {
                     if !game.status.isEmpty { Text(game.status).font(.caption).foregroundStyle(.yellow).lineLimit(3) }
                 }
                 .padding(16).frame(maxWidth:960)
-                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:26,style:.continuous))
-                .overlay(RoundedRectangle(cornerRadius:26).stroke(.white.opacity(0.19),lineWidth:0.7))
+                .background {
+                    if game.panel != .worlds {
+                        RoundedRectangle(cornerRadius:26,style:.continuous).fill(.thinMaterial)
+                            .overlay(RoundedRectangle(cornerRadius:26).stroke(.white.opacity(0.19),lineWidth:0.7))
+                    }
+                }
                 .padding(10).buttonStyle(.bordered).tint(mint)
                 .disabled(game.loading || (game.panel == .worlds && game.saving))
                 if game.loading { ProgressView().padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:16)) }
@@ -186,41 +191,66 @@ private struct Root: View {
         game.status = ""
         game.panel = game.world == nil ? .worlds : .pause
     }
-    var home: some View {
-        HStack(spacing:32) {
-            VStack(alignment:.leading,spacing:12) {
-                Image(systemName:"cube.transparent.fill").font(.system(size:46)).foregroundStyle(mint)
-                Text("MedalightRT").font(.system(size:34,weight:.black,design:.rounded))
-                    .onLongPressGesture(minimumDuration:2) {
-                        if game.options.debug && game.world == nil { validation = true }
-                    }
-                Text("EDITION   /   1.1").tracking(3).font(.caption).foregroundStyle(mint)
-                Button("Create world",systemImage:"plus") {
-                    config = Terrain(); title = ""; seed = ""; peaceful = false; custom = false; game.panel = .create
-                }.buttonStyle(.borderedProminent).foregroundStyle(.black)
-                HStack {
-                    Button("Settings") { game.editOptions() }
-                    Button("Materials") { game.panel = .packs }
+    var titleMenu: some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:10) {
+                Image(systemName:"cube.transparent.fill").font(.title).accessibilityHidden(true)
+                Text("EDITION   /   1.1").tracking(2).font(.caption.bold())
+            }.foregroundStyle(mint)
+            Text("MedalightRT").font(.system(size:40,weight:.black,design:.rounded))
+                .lineLimit(1).minimumScaleFactor(0.55).shadow(color:.black.opacity(0.6),radius:6)
+                .onLongPressGesture(minimumDuration:2) {
+                    if game.options.debug && game.world == nil { validation = true }
                 }
-                Button("Import .world",systemImage:"square.and.arrow.down") { picking = true }
-                if game.canRestoreGraphics {
-                    Button("Reapply previous graphics") { game.restoreGraphics() }
-                }
-                if game.saving { ProgressView("Saving world") }
+            Button {
+                config = Terrain(); title = ""; seed = ""; peaceful = false; custom = false; game.panel = .create
+            } label: {
+                Label("Create world",systemImage:"plus").font(.headline).frame(maxWidth:.infinity,minHeight:34)
+            }.buttonStyle(.borderedProminent).foregroundStyle(.black).buttonBorderShape(.capsule)
+            HStack {
+                Button { game.editOptions() } label: { Text("Settings").frame(maxWidth:.infinity,minHeight:30) }
+                Button { game.panel = .packs } label: { Text("Materials").frame(maxWidth:.infinity,minHeight:30) }
+            }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.72).tint(.white)
+                .buttonBorderShape(.capsule).background(.black.opacity(0.32),in:Capsule())
+            if game.canRestoreGraphics {
+                Button("Reapply previous graphics") { game.restoreGraphics() }
             }
-            VStack(alignment:.leading) {
-                Text("Worlds").font(.title2.bold())
+            if game.saving { ProgressView("Saving world") }
+        }
+    }
+    func destination(_ title: String,_ subtitle: String,_ symbol: String,_ tint: Color) -> some View {
+        HStack(spacing:12) {
+            Image(systemName:symbol).font(.title2).foregroundStyle(tint)
+                .frame(width:44,height:44).background(tint.opacity(0.14),in:RoundedRectangle(cornerRadius:13))
+            VStack(alignment:.leading,spacing:3) {
+                Text(title).font(.headline)
+                Text(subtitle).font(.caption).foregroundStyle(.white.opacity(0.8))
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            Image(systemName:"plus").font(.callout.bold()).foregroundStyle(tint)
+        }.padding(10).background(.white.opacity(0.085),in:RoundedRectangle(cornerRadius:18))
+    }
+    var home: some View {
+        GeometryReader { proxy in
+            HStack(spacing:0) {
+                ViewThatFits(in:.vertical) {
+                    titleMenu.fixedSize(horizontal:false,vertical:true)
+                    ScrollView { titleMenu }
+                }.frame(width:min(274,proxy.size.width*0.39))
+                Spacer(minLength:16)
+                worldsMenu.frame(width:min(468,proxy.size.width*0.55))
+            }.frame(maxHeight:.infinity)
+        }.frame(maxHeight:game.worlds.isEmpty ? 312 : 480)
+    }
+    var worldsMenu: some View {
+            VStack(alignment:.leading,spacing:12) {
+                HStack {
+                    Text("Worlds").font(.title2.bold())
+                    Spacer()
+                    Button("Import",systemImage:"square.and.arrow.down") { picking = true }
+                        .buttonBorderShape(.capsule).font(.subheadline.bold())
+                }
                 ScrollView {
                     VStack(alignment:.leading,spacing:8) {
-                        Button { game.start(.laboratory()) } label: {
-                            Label("New Optical Lab",systemImage:"prism.fill").frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                        Button {
-                            var scene = Terrain(); scene.kind = .observatory; scene.seed = 1
-                            game.start(Save("The Observatory",scene))
-                        } label: {
-                            Label("New lighting test scene",systemImage:"sun.max.fill").frame(maxWidth:.infinity,alignment:.leading)
-                        }
                         ForEach(game.worlds) { item in
                             HStack {
                             Button { game.open(item.id) } label: {
@@ -244,10 +274,23 @@ private struct Root: View {
                             }.accessibilityLabel("Manage "+item.name)
                             }
                         }
+                        if !game.worlds.isEmpty { Divider().padding(.vertical,4) }
+                        Text("New test worlds").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                        Button { game.start(.laboratory()) } label: {
+                            destination("Optical Lab","Mirrors, lenses and sensors","triangle",mint)
+                        }.buttonStyle(.plain)
+                        Button {
+                            var scene = Terrain(); scene.kind = .observatory; scene.seed = 1
+                            game.start(Save("The Observatory",scene))
+                        } label: {
+                            destination("The Observatory","Lighting, glass and water","sun.max.fill",.orange)
+                        }.buttonStyle(.plain)
                     }
                 }
-            }.padding(18).background(.black.opacity(0.22),in:RoundedRectangle(cornerRadius:20))
-        }
+            }.padding(18)
+                .background(.black.opacity(0.28),in:RoundedRectangle(cornerRadius:26))
+                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:26))
+                .overlay(RoundedRectangle(cornerRadius:26).stroke(.white.opacity(0.22),lineWidth:0.8))
     }
     var creation: some View {
         Form {
