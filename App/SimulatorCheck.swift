@@ -85,7 +85,7 @@ final class SimulatorCheck {
             w.save.player.pitch = -0.36
             pass += 1
         default:
-            if w.save.player.target(w.read) != nil {
+            if w.selection != nil {
                 if !exitAttempted {
                     guard !game.saving else { return }
                     exitAttempted = true

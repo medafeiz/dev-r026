@@ -86,6 +86,20 @@ enum Widget: String, CaseIterable, Codable {
     var mirror: Bool { [.move,.jump,.crouch,.place,.mine].contains(self) }
 }
 
+/// HUD and interaction rays use the same unjittered, full drawable coordinates.
+struct Reticle {
+    let center: SIMD2<Float>
+    let offset: SIMD2<Float>
+    init(_ spec: Placement,width: Float,height: Float,fov: Float) {
+        let w = max(1,width), h = max(1,height)
+        let radius = min(6*Float(spec.scale),w/2,h/2)
+        let x = limited(Float(spec.x)*w,radius,w-radius)
+        let y = limited(Float(spec.y)*h,radius,h-radius)
+        center = SIMD2(x,y)
+        offset = SIMD2(x-w/2,h/2-y)*(2*tan(fov*Float.pi/360)/w)
+    }
+}
+
 struct HUDLayout: Codable {
     private var placements = [Widget:Placement]()
     var outlineOpacity: Double?

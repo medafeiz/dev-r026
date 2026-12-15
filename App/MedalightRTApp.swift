@@ -92,7 +92,17 @@ private struct Root: View {
             }
             else if game.panel == .play {
                 switch game.cameraMode {
-                case .player: HUD(game:game)
+                case .player:
+                    HUD(game:game)
+                    if game.hud[.crosshair].visible {
+                        GeometryReader { proxy in
+                            let spec = game.hud[.crosshair]
+                            let aim = Reticle(spec,width:Float(proxy.size.width),height:Float(proxy.size.height),fov:game.options.fov)
+                            Image(systemName:"plus").font(.system(size:10*spec.scale,weight:.medium))
+                                .foregroundStyle(.white).shadow(radius:1).opacity(spec.alpha)
+                                .position(x:CGFloat(aim.center.x),y:CGFloat(aim.center.y))
+                        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 case .photo: PhotoControls(game:game)
                 case .cinema: TouchArea(change:{ _,_ in game.activity() }).ignoresSafeArea()
                 }
@@ -119,7 +129,7 @@ private struct Root: View {
                     case .sky:
                         if let world = game.world { SkyPanel(game:game,world:world) }
                     case .fixture:
-                        if let w = game.world, let p = w.save.player.target(w.read)?.hit {
+                        if let w = game.world, let p = w.selection?.hit {
                             if w.read(p).adjustable { LampPanel(game:game,world:w,position:p) }
                             else { OpticalPanel(game:game,world:w,position:p) }
                         }
@@ -284,7 +294,7 @@ private struct Root: View {
                         .disabled(game.world?.safeForCinema != true)
                 }
             }
-            if let w = game.world, let p = w.save.player.target(w.read)?.hit,
+            if let w = game.world, let p = w.selection?.hit,
                w.read(p).adjustable || w.read(p).shaped || w.read(p) == .sensor {
                 Button("Inspect "+w.read(p).name,systemImage:"lightbulb") { game.panel = .fixture }
             } else if game.world?.save.terrain.kind == .laboratory {
@@ -395,9 +405,6 @@ private struct HUD: View {
                     control(.place,bounds,44*size,44*size) { icon("plus.square.fill") { game.editBlock(true) } }
                     control(.jump,bounds,46*size,46*size) { hold("arrow.up",\.jump) }
                     control(.crouch,bounds,46*size,46*size) { hold("arrow.down",\.crouch) }
-                    control(.crosshair,bounds,12,12) {
-                        Image(systemName:"plus").font(.system(size:10,weight:.medium)).shadow(radius:1).allowsHitTesting(false)
-                    }
                 }
                 if !game.warning.isEmpty {
                     Text(game.warning).font(.caption2).padding(4).background(.black.opacity(0.6),in:Capsule())

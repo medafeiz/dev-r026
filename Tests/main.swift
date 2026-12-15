@@ -269,6 +269,27 @@ func floorBlock(_ c: Cell) -> Block { c.y <= 56 || c.z == 2 ? .basalt : .air }
 for _ in 0..<90 { player.tick(1/60,pad,floorBlock) }
 precondition(player.grounded && player.position.y == 57 && player.position.z > 3 && player.position.z < 3.6)
 precondition(player.target(floorBlock)?.hit.z == 2)
+do {
+    let center = Reticle(Widget.crosshair.initial,width:852,height:393,fov:85)
+    precondition(center.offset == .zero)
+    let right = Reticle(Placement(x:0.75,y:0.5),width:800,height:400,fov:90)
+    let above = Reticle(Placement(x:0.5,y:0.25),width:800,height:400,fov:90)
+    precondition(abs(right.offset.x-0.5)<0.0001 && abs(above.offset.y-0.25)<0.0001)
+    let corner = Reticle(Placement(x:1,y:0,scale:1.5),width:800,height:400,fov:90)
+    precondition(corner.center == SIMD2<Float>(791,9))
+    var viewer = Player(position:V3(0.5,57,0.5))
+    viewer.pitch = 0
+    func wall(_ p: Cell) -> Block { p.z == -4 ? .basalt : .air }
+    precondition(viewer.target(wall)?.hit == Cell(0,58,-4))
+    precondition(viewer.target(wall,offset:right.offset)?.hit == Cell(2,58,-4))
+    precondition(viewer.target(wall,offset:above.offset)?.hit == Cell(0,59,-4))
+    viewer.third = true
+    precondition(viewer.target(wall,offset:right.offset)?.hit == Cell(4,58,-4))
+    func blocked(_ p: Cell) -> Block { p == Cell(1,58,-1) ? .basalt : wall(p) }
+    precondition(viewer.target(blocked,offset:right.offset) == nil)
+    precondition(viewer.target({ $0.z == -8 ? .basalt : .air },offset:right.offset) == nil)
+    print("PASS T02 T13 crosshair rays, third person visibility and reach")
+}
 pad.jump = true
 player.tick(1/30,pad,floorBlock)
 precondition(player.position.y > 57)

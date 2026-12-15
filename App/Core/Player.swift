@@ -125,9 +125,27 @@ struct Player: Codable {
         return p
     }
 
+    func target(_ read: (Cell)->Block,offset: SIMD2<Float> = .zero) -> (hit: Cell, before: Cell)? {
+        let d = offset == .zero ? forward :
+            simd_normalize(forward+right*offset.x+simd_cross(right,forward)*offset.y)
+        let offAxis = third && offset != .zero
+        let origin = offAxis ? camera(read) : eyes
+        guard let hit = traceBlock(origin,d,offAxis ? 11 : 7,read) else { return nil }
+        if offAxis {
+            // Converge on the visible face from the player's eyes. The camera
+            // cannot extend reach or allow interactions through an obstacle.
+            let delta = origin+d*(hit.t+0.0001)-eyes
+            guard simd_length_squared(delta)>0.000001,
+                  let reachable = traceBlock(eyes,simd_normalize(delta),7,read),
+                  reachable.hit==hit.hit else { return nil }
+            return (reachable.hit,reachable.before)
+        }
+        return (hit.hit,hit.before)
+    }
+
     // Grid DDA walks exact cell boundaries, including rays parallel to grid axes.
-    func target(_ read: (Cell)->Block) -> (hit: Cell, before: Cell)? {
-        let d = forward, p = eyes
+    private func traceBlock(_ p: V3,_ d: V3,_ limit: Float,_ read: (Cell)->Block)
+        -> (hit: Cell,before: Cell,t: Float)? {
         var c = cell(p), step = Cell.zero, next = V3(repeating:.infinity)
         for i in 0..<3 where d[i] != 0 {
             step[i] = d[i] > 0 ? 1 : -1
@@ -135,11 +153,13 @@ struct Player: Codable {
         }
         for _ in 0..<32 {
             let axis = next.x <= next.y && next.x <= next.z ? 0 : next.y <= next.z ? 1 : 2
-            guard next[axis] <= 7 else { break }
+            let t = next[axis]
+            guard t <= limit else { break }
             let before = c
             c[axis] += step[axis]
             next[axis] += abs(1/d[axis])
-            if read(c) != .air && !(read(c) == .water && read(cell(p)) == .water) { return (c,before) }
+            let block = read(c)
+            if block != .air && !(block == .water && read(cell(p)) == .water) { return (c,before,t) }
         }
         return nil
     }

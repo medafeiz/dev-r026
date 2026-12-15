@@ -134,6 +134,8 @@ struct Archive {
 
 final class World {
     var save: Save
+    var aimOffset = SIMD2<Float>.zero
+    var selection: (hit: Cell,before: Cell)? { save.player.target(read,offset:aimOffset) }
     private(set) var chunks: [Tile:Chunk] = [:]
     private var revision: [Tile:UInt64] = [:]
     private var dirty = Set<Tile>()
@@ -365,7 +367,7 @@ final class World {
     }
     func interact(place: Bool) -> Block? {
         let player = save.player
-        guard let t = player.target(read), chunks[tile(t.hit)] != nil else { return nil }
+        guard let t = selection, chunks[tile(t.hit)] != nil else { return nil }
         let b = place ? player.slots[player.slot] : read(t.hit)
         let p = place ? t.before : t.hit
         message = ""

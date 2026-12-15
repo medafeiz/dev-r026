@@ -132,7 +132,7 @@ struct Survival: Codable {
 
 extension World {
     var station: Cell? {
-        guard let t = save.player.target(read),chunks[tile(t.hit)] != nil else { return nil }
+        guard let t = selection,chunks[tile(t.hit)] != nil else { return nil }
         return t.hit
     }
     func sleep() {

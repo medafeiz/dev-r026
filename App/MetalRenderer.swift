@@ -349,7 +349,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         ortho.columns.3.z = 0.5
         let lightClip = ortho*viewMatrix(camera,-light)
         let old = reset ? nil : previous
-        let target = game.measuring || game.cameraMode != .player ? Cell(-1,-999,-1) : (state.player.target(world.read)?.hit ?? Cell(-1,-999,-1))
+        let target = game.measuring || game.cameraMode != .player ? Cell(-1,-999,-1) : (world.selection?.hit ?? Cell(-1,-999,-1))
         let gain = o.autoExposure ? 1.7-0.68*daylight : o.exposure
         let f = Frame(clip:clip,inverse:clip.inverse,last:old?.clip ?? clip,light:lightClip,
             eye:V4(camera,flag(o.normals)),sun:V4(light,lux),
@@ -622,6 +622,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         // Tick independently of the rendered FPS cap, interpolation and GPU back pressure.
         world.simulationChunks = plan.options.detail.simulation
+        world.aimOffset = Reticle(game.hud[.crosshair],width:Float(view.bounds.width),
+                                   height:Float(view.bounds.height),fov:plan.options.fov).offset
         game.updateCamera(now)
         if tickCut != game.cut { tickCut = game.cut; tickClock = TickClock() }
         let steps = tickClock.count(at:now)
