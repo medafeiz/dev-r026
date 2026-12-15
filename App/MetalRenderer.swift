@@ -179,19 +179,27 @@ private final class Pipelines {
         if CommandLine.arguments.contains("--observatory") {
             let test = try kernel("verifySampling")
             let output = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
+            let plant = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let command = try checked(queue.makeCommandBuffer())
             let encoder = try checked(command.makeComputeCommandEncoder())
             encoder.setComputePipelineState(test)
             encoder.setBuffer(output,offset:0,index:0)
+            encoder.setBuffer(plant,offset:0,index:1)
             let extent = MTLSize(width:16,height:1,depth:1)
             encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
             encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
             let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:16)
+            let wind = plant.contents().bindMemory(to:V4.self,capacity:16)
+            var moving = false
             for x in 0..<16 {
                 let expected = SIMD4<UInt32>(4,x==0 || x==15 ? 2 : 4,1,0)
                 guard counts[x] == expected else { throw RenderFailure("Unexpected peripheral sample rate") }
+                let v = wind[x]
+                guard v.x==0 && v.z==0 && v.w==0 && abs(v.y)<0.18 else { throw RenderFailure("Invalid wind displacement") }
+                if abs(v.y-wind[0].y)>0.04 { moving = true }
             }
+            guard moving else { throw RenderFailure("No vegetation movement") }
         }
         #endif
     }
@@ -258,6 +266,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     #if targetEnvironment(simulator)
                     if CommandLine.arguments.contains("--observatory") {
                         self.game.record("T11 Metal sample budgets passed · center 4 · edge 2 · minimum 1 · disabled 0")
+                        self.game.record("T12 Metal wind passed · rooted plants, moving tips, static stone and distant cutoff")
                     }
                     #endif
                 }
@@ -308,7 +317,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
             jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation,
-            lamp:V4(Float(world.lights.count),flag(exposed),flag(o.usesPeripheralGI),0),
+            lamp:V4(Float(world.lights.count),flag(exposed),flag(o.usesPeripheralGI),
+                    old?.sky.z ?? Float(climate.elapsed.truncatingRemainder(dividingBy:32768))),
             solar:V4(bodies.solar,bodies.solarCover),moon:V4(bodies.moon,bodies.lunarCover),
             weather:V4(climate.coverage,climate.rain,climate.wetness,climate.flash),
             atmosphere:V4(haze,climate.visibleDiameter*Float.pi/360,bodies.day,state.time))
@@ -334,6 +344,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setDepthStencilState(p.depth)
             e.setFragmentTexture(p.atlas,index:0)
             e.setFragmentBytes(p.slices,length:p.slices.count*4,index:4)
+            var wind = V4(f.eye.x,f.eye.z,f.sky.z,f.weather.y)
+            e.setFragmentBytes(&wind,length:16,index:5)
             p.geometry.draw(e,matrix:shadow ? f.light : f.clip)
             e.endEncoding()
         }
@@ -608,7 +620,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             } else if game.cameraMode == .photo, let photo = game.camera.photo {
                 stateForView.player = photo; eye = photo.eyes
             }
-            if !drain { try scene.animate(world,eye:eye,now:now,mode:game.cameraMode) }
+            if !drain { try scene.animate(world,eye:eye,now:world.save.climate?.elapsed ?? 0,mode:game.cameraMode) }
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
             let ready = try scene.update(cb,enabled:o.rt)

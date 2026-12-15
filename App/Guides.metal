@@ -12,7 +12,7 @@ kernel void denoiseGuides(constant Frame &f [[buffer(0)]],constant Emitter *ligh
     float3 p=reconstruct(uv,depth.read(tid),f);
     float3 toEye=f.eye.xyz-p;
     Hit h={p,uint(codes.read(tid).r),length(toEye)};
-    Atlas atlas={tex,smp,lights,faces};
+    Atlas atlas={tex,smp,lights,faces,windField(f)};
     Surface s=material(h,normalize(toEye),atlas,f);
     albedo.write(float4(diffuse(s),1),tid);
     metal.write(float4(f0(s),1),tid);

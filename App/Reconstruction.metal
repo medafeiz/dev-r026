@@ -4,12 +4,14 @@ vertex Varying surfaceVertex(uint i [[vertex_id]],device const float4 *v [[buffe
                             constant float4x4 &matrix [[buffer(1)]]) {
     return {matrix*float4(v[i].xyz,1),v[i].w,v[i].xyz};
 }
-fragment float surfaceCode(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]]) {
-    if(!covered(uint(v.code),v.world,tex,faces)) discard_fragment();
+fragment float surfaceCode(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]],
+                           constant float4 &wind [[buffer(5)]]) {
+    if(!covered(uint(v.code),v.world,tex,faces,wind)) discard_fragment();
     return v.code;
 }
-fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]]) {
-    if(!covered(uint(v.code),v.world,tex,faces)) discard_fragment();
+fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]],
+                             constant float4 &wind [[buffer(5)]]) {
+    if(!covered(uint(v.code),v.world,tex,faces,wind)) discard_fragment();
 }
 
 struct PoseMotion {
@@ -37,7 +39,7 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
     Hit h={p,uint(codes.read(tid).r),length(p-f.eye.xyz)};
     float3 c=0;
     if(h.code) {
-        Atlas atlas={tex,smp,lights,faces};
+        Atlas atlas={tex,smp,lights,faces,windField(f)};
         Surface s=material(h,-d,atlas,f);
         c=brdf(s,-d,f.sun.xyz)*incoming(p,f)*visibilityMap(p,shadow,f)+s.color*s.glow;
         c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
@@ -59,7 +61,8 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
 using Input=texture2d<float,access::read>;
 using Output=texture2d<float,access::write>;
 // The simulator can execute the same sampling functions without any RT API.
-kernel void verifySampling(device uint4 *counts [[buffer(0)]],uint tid [[thread_position_in_grid]]) {
+kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *windTest [[buffer(1)]],
+                           uint tid [[thread_position_in_grid]]) {
     float2 uv=float2((float(tid)+0.5f)/16.f,0.5f);
     uint4 result=0;
     for(uint i=0;i<4;i++) {
@@ -70,6 +73,11 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],uint tid [[thread_
         result.w+=sampleBudget(float4(0,1,1,0),q,i);
     }
     counts[tid]=result;
+    float4 wind=float4(0,0,float(tid)*0.19f,1);
+    float3 normal=float3(0,0,1);
+    windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),
+        sway(8,float3(0.5,1.95,0.5),normal,wind),sway(8,float3(65,1.95,0.5),normal,wind),
+        sway(3,float3(0.5,1.95,0.5),normal,wind));
 }
 float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint code,float z,float4 config) {
     if(config.x==0||code==0) return 0;
@@ -102,7 +110,14 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     uint code=uint(codes.read(tid).r);
     float z=depth.read(tid);
     float3 p=reconstruct(uv,z,f);
-    float4 prev=f.lastClip*float4(p,1);
+    float3 previousPoint=p;
+    uint id=(code>>3u)&255u;
+    if(foliage(id)) {
+        float3 axis=normalFor(code);
+        float4 before=float4(f.previous.xz,f.lamp.w,f.weather.y);
+        previousPoint[abs(axis.x)>0.5f ? 2 : 0]+=sway(id,p,axis,before)-sway(id,p,axis,windField(f));
+    }
+    float4 prev=f.lastClip*float4(previousPoint,1);
     float2 last=prev.w>0.001 ? project(prev) : uv;
     float2 velocity=(last-uv)*size+f.jitter.zw-f.jitter.xy;
     motion.write(float4(clamp(velocity,-8192.f,8192.f),0,0),tid);
@@ -123,7 +138,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
         float2 pixel=last*size-0.5;
         int2 corner=int2(floor(pixel));
         float2 fraction=fract(pixel);
-        float previousDistance=length(p-f.previous.xyz);
+        float previousDistance=length(previousPoint-f.previous.xyz);
         float tolerance=clamp(previousDistance*0.008f,0.045f,0.38f);
         float4 old=0;
         float second=0, total=0;

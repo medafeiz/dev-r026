@@ -16,7 +16,7 @@ struct Frame {
 // post = bloom, shutter, focus, vignette
 // grading = grain, exposure, curve, EDR headroom
 // jitter = current and previous subpixel offsets
-// lamp = emitter count, exposed to rain, fixed peripheral GI enabled, reserved
+// lamp = emitter count, exposed to rain, fixed peripheral GI enabled, previous wind time
 static inline float peripheralRate(float2 uv,float rate,bool enabled) {
     float2 v=uv*2-1;
     return enabled && dot(v,v)>0.72f ? max(0.25f,rate*0.5f) : rate;
@@ -41,6 +41,7 @@ struct Atlas {
     sampler smp;
     constant Emitter *lights;
     constant uint *faces;
+    float4 wind;
 };
 static inline float coneFactor(Emitter e,float3 direction) {
     if(e.direction.w<0) return 1;
@@ -87,11 +88,38 @@ static inline bool clearBlock(uint m) { return (m>=10 && m<=12) || (m>=20 && m<=
 static inline float2 surfaceUV(float3 p,float3 axis) {
     return float2(abs(axis.x)>0 ? p.z : p.x,abs(axis.y)>0 ? p.z : -p.y);
 }
-static inline bool covered(uint code,float3 p,texture2d_array<float> tex,constant uint *faces) {
+static inline float4 windField(constant Frame &f) {
+    return float4(f.eye.xz,f.sky.z,f.weather.y);
+}
+static inline bool foliage(uint id) {
+    return (id>=7 && id<=9) || (id>=53 && id<=55) || id==62 || id==63;
+}
+// Displace the coverage on fixed cards. Raster, sun and secondary rays all
+// see the same moving silhouette without rebuilding static terrain BLAS.
+static inline float sway(uint id,float3 p,float3 axis,float4 wind) {
+    if(!foliage(id) || id==54) return 0;
+    float2 delta=p.xz-wind.xy;
+    float fade=1-smoothstep(22.f*22,60.f*60,dot(delta,delta));
+    if(fade<=0) return 0;
+    float2 root=floor(p.xz);
+    float t=wind.z*(id==55 ? 0.91f : 1.8f);
+    float phase=dot(root,float2(0.41,0.17));
+    float gust=sin(phase+t)+0.35f*sin(2.38f*t+phase*0.61f);
+    float height=fract(p.y);
+    float flex=id==7 ? 0.026f : 0.097f*height*height;
+    float strength=id==55 ? 0.56f : 0.65f+wind.w*0.6f;
+    return fade*gust*strength*flex*(abs(axis.x)>0.5f ? 0.54f : 1.f);
+}
+static inline bool covered(uint code,float3 p,texture2d_array<float> tex,constant uint *faces,float4 wind) {
     uint id=(code>>3u)&255u;
-    if(!((id>=7 && id<=9) || (id>=53 && id<=55) || id==62 || id==63)) return true;
+    if(!foliage(id)) return true;
     constexpr sampler mask(coord::normalized,address::repeat,filter::nearest);
-    return tex.sample(mask,surfaceUV(p,normalFor(code)),faces[id*6+(code&7u)],level(0)).a>=0.5;
+    float3 axis=normalFor(code);
+    float2 uv=surfaceUV(p,axis);
+    float x=uv.x;
+    uv.x-=sway(id,p,axis,wind);
+    if(id!=7 && floor(x)!=floor(uv.x)) return false;
+    return tex.sample(mask,uv,faces[id*6+(code&7u)],level(0)).a>=0.5;
 }
 static inline float3 decodeSRGB(float3 c) {
     return select(c/12.92f,powr((c+0.055f)/1.055f,float3(2.4f)),c>0.04045f);
@@ -125,6 +153,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
     float3 u=abs(axis.x)>0 ? float3(0,0,1) : float3(1,0,0);
     float3 v=abs(axis.y)>0 ? float3(0,0,1) : float3(0,-1,0);
     float2 uv=surfaceUV(h.p,axis);
+    uv.x-=sway(id,h.p,axis,atlas.wind);
     float invSize=max(0.00002f,h.t*f.target.w);
     float2 gradX=float2(invSize/max(0.15f,abs(dot(n,outgoing))),0);
     float2 gradY=float2(0,invSize);

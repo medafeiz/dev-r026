@@ -19,7 +19,7 @@ Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
         if(hit.type==intersection_type::none) break;
         uint code=uint(*(const device float*)hit.primitive_data);
         float3 point=p+d*hit.distance;
-        if(covered(code,point,atlas.tex,atlas.faces)) return {point,code,hit.distance};
+        if(covered(code,point,atlas.tex,atlas.faces,atlas.wind)) return {point,code,hit.distance};
         r.min_distance=hit.distance+0.0005f;
     }
     return {p+d*reach,0,reach};
@@ -138,7 +138,7 @@ kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(
                            constant uint *faces [[buffer(4)]],texture2d_array<float> tex [[texture(0)]],
                            depth2d<float> shadow [[texture(1)]],sampler smp [[sampler(0)]],
                            uint i [[thread_position_in_grid]]) {
-    Atlas atlas={tex,smp,lights,faces};
+    Atlas atlas={tex,smp,lights,faces,windField(f)};
     uint seed=129407u+i*1723u;
     float3 receiver=float3(2.5,34.5,-4);
     float3 d=normalize(receiver-f.eye.xyz);
@@ -215,7 +215,7 @@ kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
                     device atomic_uint *map [[buffer(2)]],texture2d_array<float> tex [[texture(0)]],
                     sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
     if(f.sun.y<0.1) return;
-    Atlas atlas={tex,smp,lights,faces};
+    Atlas atlas={tex,smp,lights,faces,windField(f)};
     uint seed=tid.x+tid.y*512+uint(f.params.x)*101u;
     float2 offset=(float2(tid)+float2(rnd(seed),0.5)-256)/8;
     float3 p=f.eye.xyz+float3(offset.x,0,offset.y)+f.sun.xyz*64;
@@ -289,7 +289,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     float3 d=normalize(p-f.eye.xyz);
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
-    Atlas atlas={tex,smp,lights,faces};
+    Atlas atlas={tex,smp,lights,faces,windField(f)};
     // Dynamic fragments and the outer raster horizon retain their primary depth.
     if(f.params.w>0 && (code&(524288u|4194304u))==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
