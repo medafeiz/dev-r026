@@ -23,7 +23,7 @@ struct MetalView: UIViewRepresentable {
 
 private struct Frame {
     var clip, inverse, last, light: simd_float4x4
-    var eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit: V4
+    var eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit, lamp: V4
 }
 
 private final class Pipelines {
@@ -186,12 +186,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
-            jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation)
+            jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation,
+            lamp:V4(Float(world.lights.count),0,0,0))
         return (f,ViewState(view:view,projection:proj,jitter:j,vertical:2*atan(1/y)*180/Float.pi,dt:dt,reset:reset))
     }
 
     private func encode(_ p: Pipelines,_ t: Targets,_ cb: MTLCommandBuffer,_ o: Options,
-                        _ uniform: Frame,_ player: Player,_ eye: V3,_ i: Int) throws {
+                        _ uniform: Frame,_ player: Player,_ eye: V3,_ i: Int,_ lights: [SceneEmitter]) throws {
         var f = uniform
         for shadow in [true,false] {
             if shadow && o.rt && o.shadows && !o.fog { continue }
@@ -215,6 +216,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             let enc = try checked(cb.makeComputeCommandEncoder())
             enc.setComputePipelineState(pipeline)
             enc.setBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
+            if ray || pipeline === p.raster || pipeline === p.guides {
+                let sources = lights.isEmpty ? [SceneEmitter()] : lights
+                enc.setBytes(sources,length:MemoryLayout<SceneEmitter>.stride*sources.count,index:3)
+            }
             enc.setSamplerState(p.sampler,index:0)
             for (slot,texture) in textures.enumerated() { enc.setTexture(texture,index:slot) }
             #if !targetEnvironment(simulator)
@@ -410,6 +415,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let uploadKey = world.ready.first?.0
             guard scene.ingest(world) else { game.reduceMemory(); stop("Geometry allocation failed"); return }
             world.meshUploaded(uploadKey)
+            world.refreshLights()
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
             let ready = try scene.update(cb,enabled:o.rt)
@@ -434,7 +440,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 || simd_distance(oldPosition,eye)>3
             let (uniform,camera) = uniforms(stateForView,eye,world,t,o,dt,reset)
             let i = index%2
-            try encode(p,t,cb,o,uniform,player,eye,i)
+            try encode(p,t,cb,o,uniform,player,eye,i,world.lights)
             busy += 1
             submit(cb,0)
             #if canImport(MetalFX)

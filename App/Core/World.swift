@@ -14,6 +14,7 @@ struct Save: Codable {
     // Water without an entry is a permanent source (including Phase 1 cells).
     // Flowing cells store depth in eighths. A falling column has depth 8.
     var water: [Cell:UInt8]?
+    var lamps: [Cell:LampSettings]?
     init(_ title: String, _ config: Terrain) {
         name = String(title.prefix(48)); terrain = config
         let top = config.column(0,6).0
@@ -24,6 +25,10 @@ struct Save: Codable {
         if let water {
             guard water.count <= edits.count,
                   water.allSatisfy({ edits[$0.key] == .water && (1...8).contains($0.value) }) else { return false }
+        }
+        if let lamps {
+            guard lamps.count <= edits.count,
+                  lamps.allSatisfy({ edits[$0.key]?.adjustable == true && $0.value.valid }) else { return false }
         }
         return (1...Self.currentVersion).contains(version) && name.count <= 48 && terrain.valid
             && player.slots.count == 9 && (0..<9).contains(player.slot)
@@ -133,9 +138,38 @@ final class World {
     private var liquid: Float = 0
     private var index: [Tile:[Cell:Block]] = [:]
     private var changedRegions = [Tile:(Cell,Cell)]()
+    private var lightCells = [Tile:Set<Cell>]()
+    private var lightOrigin: Cell?
+    private(set) var lights: [SceneEmitter] = []
+    func tune(_ p: Cell,_ settings: LampSettings) {
+        guard read(p).adjustable, settings.valid else { return }
+        if save.lamps == nil { save.lamps = [:] }
+        save.lamps?[p] = settings
+        lightOrigin = nil
+    }
+    func refreshLights() {
+        let eye = cell(save.player.eyes)
+        guard eye != lightOrigin else { return }
+        lightOrigin = eye
+        let sources = lightCells.values.flatMap { $0 }.map { p in
+            (p,simd_distance_squared(V3(p),V3(eye)))
+        }.sorted { a,b in
+            if a.1 != b.1 { return a.1 < b.1 }
+            if a.0.x != b.0.x { return a.0.x < b.0.x }
+            return a.0.y == b.0.y ? a.0.z < b.0.z : a.0.y < b.0.y
+        }
+        lights = sources.prefix(32).map { p,_ in
+            let block = read(p)
+            return SceneEmitter(p,block,save.lamps?[p] ?? LampSettings(block))
+        }
+    }
     private(set) var invalidation = V4.zero
     func meshUploaded(_ key: Tile?) {
         invalidation = .zero
+        if let key, let chunk = chunks[key], chunk.emitters != (lightCells[key] ?? []) {
+            lightCells[key] = chunk.emitters.isEmpty ? nil : chunk.emitters
+            lightOrigin = nil
+        }
         guard let key, let (a,b) = changedRegions.removeValue(forKey:key) else { return }
         let radius = 5+simd_distance(V3(a),V3(b))*0.5
         invalidation = V4((V3(a)+V3(b)+V3(repeating:1))*0.5,radius)
@@ -175,6 +209,8 @@ final class World {
             revision = revision.filter { keep.contains($0.key) || busy.contains($0.key) }
             dirty.formIntersection(keep)
             changedRegions = changedRegions.filter { keep.contains($0.key) }
+            lightCells = lightCells.filter { keep.contains($0.key) }
+            lightOrigin = nil
             ready.removeAll { !keep.contains($0.0) }
         }
         guard ready.count < 3, busy.count < 2, !dirty.isEmpty || chunks.count < nearby.count else { return }
@@ -220,6 +256,7 @@ final class World {
         guard Save.validCell(p), chunks[tile(p)] != nil else { return }
         guard save.edits.count < 200_000 || save.edits[p] != nil else { message = "World edit limit reached"; return }
         let wasWater = read(p) == .water
+        if read(p) != block { save.lamps?[p] = nil }
         let level = block == .water ? depth : nil
         if let level {
             if save.water == nil { save.water = [:] }

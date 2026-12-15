@@ -4,7 +4,7 @@ using namespace metal;
 
 struct Frame {
     float4x4 clip, inverseClip, lastClip, lightClip;
-    float4 eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit;
+    float4 eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit, lamp;
 };
 // params = frame number, history cap, reset, path
 // gi/spec = bounces, samples, divisor, range
@@ -21,10 +21,17 @@ struct Surface {
     float rough, metalness, glow, opacity;
     uint id, outside;
 };
+struct Emitter { float4 center, color, direction; };
 struct Atlas {
     texture2d_array<float> tex;
     sampler smp;
+    constant Emitter *lights;
 };
+static inline float coneFactor(Emitter e,float3 direction) {
+    if(e.direction.w<0) return 1;
+    float inner=mix(e.direction.w,1.f,0.35f);
+    return smoothstep(e.direction.w,inner,dot(direction,e.direction.xyz));
+}
 constant float pi = 3.14159265f;
 static inline float peak(float3 c) { return max(c.r,max(c.g,c.b)); }
 static inline float rnd(thread uint &s) {
@@ -103,7 +110,19 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
         n=normalize(n+float3(0.065*sin(h.p.x*3.7+f.sky.z*1.9),0,0.049*cos(h.p.z*4.2-f.sky.z*1.5)));
     }
     float opacity=clearBlock(id) ? min(base.a,id==10 ? 0.07f : 0.10f) : 1.f;
-    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,mer.g*6,opacity,id,(h.code>>11u)&255u};
+    float glow=mer.g*6;
+    if(id>=50 && id<=52) {
+        float3 center=floor(h.p-axis*0.002f)+0.5f;
+        for(uint j=0;j<uint(f.lamp.x);j++) {
+            Emitter e=atlas.lights[j];
+            if(all(e.center.xyz==center)) {
+                base.rgb=e.color.rgb;
+                glow=e.center.w*coneFactor(e,outgoing);
+                break;
+            }
+        }
+    }
+    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,glow,opacity,id,(h.code>>11u)&255u};
 }
 static inline float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
 static inline float3 f0(Surface s) {
@@ -121,6 +140,19 @@ static inline float3 brdf(Surface s,float3 wo,float3 wi) {
     float D=a2/max(1e-10f,pi*t*t);
     float3 F=fresnel(f0(s),dot(wo,h));
     return (1-F)*diffuse(s)*(nl/pi)+F*D*smith(nv,a2)*smith(nl,a2)/(4*nv);
+}
+// Projected solid angle approximation for a unit emitter. Visibility in the
+// hardware path is traced to just before the emitter's near face.
+static inline float3 incidentLamp(Emitter e,Surface s,float3 wo,thread float3 &wi,thread float &reach) {
+    float3 delta=e.center.xyz-s.p;
+    float dist=length(delta);
+    if(dist<=0.5 || dist>48) return 0;
+    wi=delta/dist;
+    reach=dist-0.5/peak(abs(wi))-0.004;
+    if(reach<=0.003 || dot(wi,s.n)<=0) return 0;
+    float projected=dot(abs(wi),float3(1));
+    float falloff=projected/(dist*dist+0.25f);
+    return brdf(s,wo,wi)*decodeSRGB(e.color.rgb)*e.center.w*coneFactor(e,-wi)*falloff;
 }
 static inline float3 sunlight(constant Frame &f) {
     return mix(float3(1,0.46,0.22),float3(1,0.94,0.81),smoothstep(0.f,0.42f,f.sun.y))*f.sun.w;

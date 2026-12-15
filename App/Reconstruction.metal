@@ -12,7 +12,7 @@ fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [
     if(!covered(uint(v.code),v.world,tex)) discard_fragment();
 }
 
-kernel void rasterLight(constant Frame &f [[buffer(0)]],texture2d_array<float> tex [[texture(0)]],
+kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights [[buffer(3)]],texture2d_array<float> tex [[texture(0)]],
                        depth2d<float> depth [[texture(1)]],texture2d<float,access::read> codes [[texture(2)]],
                        depth2d<float> shadow [[texture(3)]],texture2d<float,access::write> raw [[texture(4)]],
                        sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
@@ -22,10 +22,14 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],texture2d_array<float> t
     Hit h={p,uint(codes.read(tid).r),length(p-f.eye.xyz)};
     float3 c=skyLight(d,f,true);
     if(h.code) {
-        Atlas atlas={tex,smp};
+        Atlas atlas={tex,smp,lights};
         Surface s=material(h,-d,atlas,f);
         c=brdf(s,-d,f.sun.xyz)*sunlight(f)*visibilityMap(p,shadow,f)+s.color*s.glow;
         c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
+        for(uint i=0;i<min(4u,uint(f.lamp.x));i++) {
+            float3 wi=0; float reach=0;
+            c+=incidentLamp(lights[i],s,-d,wi,reach);
+        }
         // Explicit raster-only approximation for conductors without a ray path.
         if(s.metalness>0) {
             float3 reflected=reflect(d,s.n);

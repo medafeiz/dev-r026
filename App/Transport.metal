@@ -25,13 +25,13 @@ Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
     return {p+d*reach,0,reach};
 }
 
-float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f) {
+float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f,float reach) {
     float3 result=1;
-    float remaining=f.effects.y;
+    float remaining=reach;
     uint inside=0;
     for(int i=0;i<8 && remaining>0.004;i++) {
         Hit h=trace(scene,atlas,p,d,remaining);
-        if(!h.code) return result;
+        if(!h.code) return result*exp(-absorption(inside)*remaining);
         if(f.effects.w==0) return 0;
         Surface s=material(h,-d,atlas,f);
         if(!clearBlock(s.id) && s.opacity>0.99) return 0;
@@ -45,8 +45,19 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f) {
 }
 
 float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
-                constant Frame &f,thread uint &seed,bool primary) {
+                constant Frame &f,thread uint &seed,bool primary,bool diffusePath) {
     float3 c=s.color*s.glow;
+    uint countLamps=min(4u,uint(f.lamp.x));
+    if(!diffusePath) {
+        for(uint k=0;k<countLamps;k++) {
+            float3 wi=0; float reach=0;
+            float3 power=incidentLamp(atlas.lights[k],s,wo,wi,reach);
+            if(peak(power)>0) {
+                if(f.effects.x>0) power*=shadowRay(scene,s.p,wi,atlas,f,reach);
+                c+=power;
+            }
+        }
+    }
     if(f.effects.x==0) {
         return c+brdf(s,wo,f.sun.xyz)*sunlight(f)*visibilityMap(s.p,shadow,f);
     }
@@ -56,7 +67,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         float a=rnd(seed), b=rnd(seed);
         float3 wi=direction(f.sun.xyz,mix(1.f,cos(f.effects.z),a),2*pi*b);
         if(dot(wi,s.n)>0)
-            sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f);
+            sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
     }
     return c+sunlight(f)*sum/float(count);
 }
@@ -81,7 +92,15 @@ float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         if(!h.code) { sum+=throughput*skyLight(wi,f,false); break; }
         wo=-wi;
         s=material(h,wo,atlas,f);
-        sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false);
+        // Explicit direct samples above already cover these first-segment
+        // emitters. Later bounces and all unlisted lights retain their glow.
+        if(bounce==0 && s.glow>0) {
+            float3 center=floor(h.p-s.axis*0.002f)+0.5f;
+            for(uint j=0;j<min(4u,uint(f.lamp.x));j++) {
+                if(all(center==atlas.lights[j].center.xyz)) s.glow=0;
+            }
+        }
+        sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,true);
     }
     return sum*f.limits.x;
 }
@@ -102,7 +121,7 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
         if(!hit.code) { sum+=throughput*skyLight(wi,f,false); break; }
         wo=-wi;
         s=material(hit,wo,atlas,f);
-        sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false);
+        sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,false);
     }
     return sum;
 }
@@ -124,10 +143,11 @@ uint photonIndex(float3 p,constant Frame &f) {
     return any(q<0)||any(q>=512) ? 262144u : uint(q.y*512+q.x);
 }
 kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
+                    constant Emitter *lights [[buffer(3)]],
                     device atomic_uint *map [[buffer(2)]],texture2d_array<float> tex [[texture(0)]],
                     sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
     if(f.sun.y<0.1) return;
-    Atlas atlas={tex,smp};
+    Atlas atlas={tex,smp,lights};
     uint seed=tid.x+tid.y*512+uint(f.params.x)*101u;
     float2 offset=(float2(tid)+float2(rnd(seed),0.5)-256)/8;
     float3 p=f.eye.xyz+float3(offset.x,0,offset.y)+f.sun.xyz*64;
@@ -152,14 +172,22 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
     uint m=uint(f.medium.z);
     float3 weight=1, sum=0;
     for(int i=0;i<int(f.limits.z);i++) {
+        uint previousMedium=m;
         d=crossInterface(s,d,m,weight);
+        if(s.id==34 && m!=previousMedium) {
+            // Frosted dielectric. Scatter around the transmitted ray using
+            // the material roughness, keeping samples on the transmitted side.
+            float a=rnd(seed), b=rnd(seed);
+            float3 scatter=direction(d,1-a*s.rough*s.rough*0.4f,2*pi*b);
+            if(dot(scatter,s.n)<0) d=scatter;
+        }
         Hit hit=trace(scene,atlas,s.p,d,f.medium.w);
         sum+=weight*haze(float3(0),m,hit.t);
         weight*=exp(-absorption(m)*hit.t);
         if(!hit.code) return sum+weight*skyLight(d,f,true);
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
-            float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false);
+            float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false,false);
             if(f.gi.x>0) base+=indirect(s,-d,scene,atlas,shadow,f,seed,false);
             else base+=diffuse(s)*f.sky.w*0.2;
             if(f.limits.w==1 && m==10)
@@ -187,6 +215,7 @@ int budget(float4 config,uint2 tid,constant Frame &f) {
     return int(max(1.f,config.y));
 }
 kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
+                     constant Emitter *lights [[buffer(3)]],
                      device atomic_uint *map [[buffer(2)]],
                      texture2d_array<float> tex [[texture(0)]], depth2d<float> depth [[texture(1)]],
                      texture2d<float,access::read> codes [[texture(2)]],depth2d<float> shadow [[texture(3)]],
@@ -199,7 +228,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     float3 d=normalize(p-f.eye.xyz);
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
-    Atlas atlas={tex,smp};
+    Atlas atlas={tex,smp,lights};
     if(f.params.w>0 && code<524288) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
     float3 albedo=0;
@@ -207,7 +236,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     if(h.code) {
         uint seed=tid.x+tid.y*7589u+uint(f.params.x)*127819u;
         Surface s=material(h,-d,atlas,f);
-        c=lighting(s,-d,scene,atlas,shadow,f,seed,true);
+        c=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
         int ng=budget(f.gi,tid,f), nr=budget(f.spec,tid,f);
         float3 cameraWeight=exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
@@ -235,7 +264,10 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             c+=ao*diffuse(s)*skyLight(s.n,f,false)*0.48;
         }
         if(clearBlock(s.id)) {
-            if(f.limits.z>0) c+=through(s,d,scene,atlas,shadow,map,f,seed);
+            if(f.limits.z>0) {
+                int paths=s.id==34 ? 4 : 1;
+                for(int j=0;j<paths;j++) c+=through(s,d,scene,atlas,shadow,map,f,seed)/float(paths);
+            }
             else c+=s.color*0.24;
         }
         c=finish(c,h,d,f,shadow);

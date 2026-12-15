@@ -46,7 +46,7 @@ final class Soundscape {
     }
 }
 
-enum Panel { case worlds, create, packs, pause, settings, inventory, play }
+enum Panel { case worlds, create, packs, pause, settings, inventory, play, fixture }
 struct WorldInfo: Identifiable {
     let id: UUID
     let name: String

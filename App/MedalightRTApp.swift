@@ -88,6 +88,10 @@ private struct Root: View {
                     case .settings: SettingsPanel(game:game)
                     case .packs: packs
                     case .inventory: Inventory(game:game)
+                    case .fixture:
+                        if let w = game.world, let p = w.save.player.target(w.read)?.hit {
+                            LampPanel(game:game,world:w,position:p)
+                        }
                     case .play: EmptyView()
                     }
                     if !game.status.isEmpty { Text(game.status).font(.caption).foregroundStyle(.yellow).lineLimit(3) }
@@ -219,6 +223,9 @@ private struct Root: View {
         VStack(spacing:14) {
             Text(game.world?.save.name ?? "Paused").font(.largeTitle.bold())
             Text("World paused").font(.caption).foregroundStyle(mint)
+            if let w = game.world, let p = w.save.player.target(w.read)?.hit, w.read(p).adjustable {
+                Button("Adjust "+w.read(p).name,systemImage:"lightbulb") { game.panel = .fixture }
+            }
             HStack {
                 Button("Resume",systemImage:"play.fill") { game.resume() }
                 Button("Settings",systemImage:"gear") { game.editOptions() }.disabled(game.measuring)
@@ -255,6 +262,7 @@ private struct Inventory: View {
                 }.pickerStyle(.segmented)
             }
             Text("Choose a block for slot \((game.world?.save.player.slot ?? 0)+1)").font(.caption)
+            Text("Aim at an RGB, spot or beam lamp and pause to adjust it.").font(.caption2).foregroundStyle(mint)
             ScrollView {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:104))]) {
                     ForEach(Block.allCases,id:\.self) { b in

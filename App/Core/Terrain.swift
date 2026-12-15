@@ -198,6 +198,7 @@ struct Chunk {
     private var cells = [UInt8](repeating: 0, count: 18*18*256)
     private var ceiling: Int32 = 0
     private var water: [Cell:UInt8] = [:]
+    private(set) var emitters = Set<Cell>()
     mutating func setWater(_ p: Cell,_ level: UInt8?) {
         if covers(p.x,p.z) { water[p] = level }
     }
@@ -213,7 +214,10 @@ struct Chunk {
         }
         set {
             guard covers(p.x,p.z), p.y >= 0, p.y < 256 else { return }
-            cells[offset(p)] = newValue.rawValue
+            let i = offset(p)
+            if newValue.emits && tile(p) == key { emitters.insert(p) }
+            else if cells[i] != 0 && !emitters.isEmpty { emitters.remove(p) }
+            cells[i] = newValue.rawValue
             if newValue != .air { ceiling = max(ceiling,p.y+1) }
         }
     }
