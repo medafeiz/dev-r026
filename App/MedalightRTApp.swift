@@ -88,6 +88,8 @@ private struct Root: View {
                     case .settings: SettingsPanel(game:game)
                     case .packs: packs
                     case .inventory: Inventory(game:game)
+                    case .sky:
+                        if let world = game.world { SkyPanel(game:game,world:world) }
                     case .fixture:
                         if let w = game.world, let p = w.save.player.target(w.read)?.hit {
                             LampPanel(game:game,world:w,position:p)
@@ -229,6 +231,7 @@ private struct Root: View {
             HStack {
                 Button("Resume",systemImage:"play.fill") { game.resume() }
                 Button("Settings",systemImage:"gear") { game.editOptions() }.disabled(game.measuring)
+                Button("Sky",systemImage:"cloud.sun") { game.panel = .sky }.disabled(game.measuring)
                 Button("Save & exit") { game.leaveWorld() }
             }
             if FileManager.default.fileExists(atPath:game.logs.path) { ShareLink("Export log",item:game.logs) }

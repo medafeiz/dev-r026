@@ -5,6 +5,7 @@ using namespace metal;
 struct Frame {
     float4x4 clip, inverseClip, lastClip, lightClip;
     float4 eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit, lamp;
+    float4 solar, moon, weather, atmosphere;
 };
 // params = frame number, history cap, reset, path
 // gi/spec = bounces, samples, divisor, range
@@ -104,6 +105,11 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
     }
     float4 base=atlas.tex.sample(atlas.smp,uv,slice,gradient2d(gradX,gradY));
     float3 mer=atlas.tex.sample(atlas.smp,uv,slice+1,gradient2d(gradX,gradY)).rgb;
+    if(!clearBlock(id) && mer.g<0.01 && mer.r<0.5) {
+        float wet=f.weather.z*saturate(axis.y*0.72f+0.28f);
+        base.rgb*=1-0.19f*wet;
+        mer.b=mix(mer.b,0.19f,wet);
+    }
     if((id==1 && (h.code&7u)!=3) || id==7 || id==8) {
         uint biome=(h.code>>20u)&3u;
         float3 foliage=biome==1 ? float3(1.02,0.96,0.58) : biome==2 ? float3(0.60,0.93,0.79) :

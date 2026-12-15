@@ -12,8 +12,8 @@ final class Soundscape {
         for node in [wind,effects] {
             engine.attach(node); engine.connect(node,to:engine.mainMixerNode,format:format)
         }
-        for i in 0...3 {
-            let length = i == 0 ? 72000 : 2800
+        for i in 0...4 {
+            let length = i == 0 ? 72000 : i == 4 ? 58000 : 2800
             guard let clip = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(length)),
                   let dst = clip.floatChannelData?[0] else { return }
             clip.frameLength = clip.frameCapacity
@@ -23,14 +23,15 @@ final class Soundscape {
                 air = air*0.971+noise*0.029
                 let envelope = exp(-t*Float(25+i*5))
                 let pitch = Float(65+80*i)
-                dst[j] = i == 0 ? air*(0.08+0.05*sin(2*Float.pi*t/3)) :
+                dst[j] = i == 4 ? air*exp(-t*1.7)*(1.4+0.5*sin(t*15)) :
+                    i == 0 ? air*(0.08+0.05*sin(2*Float.pi*t/3)) :
                     (0.18*noise+sin(t*2*Float.pi*pitch)*0.22)*envelope
             }
             samples.append(clip)
         }
     }
     func start() {
-        guard !engine.isRunning, samples.count==4 else { return }
+        guard !engine.isRunning, samples.count==5 else { return }
         do {
             try AVAudioSession.sharedInstance().setCategory(.ambient)
             try engine.start()
@@ -39,6 +40,9 @@ final class Soundscape {
         } catch { NSLog("Ambient audio unavailable") }
     }
     func stop() { wind.stop(); effects.stop(); engine.stop() }
+    func thunder() {
+        if engine.isRunning { effects.scheduleBuffer(samples[4],at:nil,options:.interrupts) }
+    }
     func play(_ block: Block, foot: Bool = false) {
         guard engine.isRunning else { return }
         let i = foot ? 1 : block.medium || block.emits ? 3 : 2
@@ -46,7 +50,7 @@ final class Soundscape {
     }
 }
 
-enum Panel { case worlds, create, packs, pause, settings, inventory, play, fixture }
+enum Panel { case worlds, create, packs, pause, settings, inventory, play, fixture, sky }
 struct WorldInfo: Identifiable {
     let id: UUID
     let name: String
@@ -233,6 +237,7 @@ final class Game: ObservableObject {
         suspension = nil
         let map = World(save)
         map.stepped = { [weak self] in self?.audio.play($0,foot:true) }
+        map.thunder = { [weak self] in self?.audio.thunder() }
         world = map; session = UUID()
         resume()
         saveWorld()

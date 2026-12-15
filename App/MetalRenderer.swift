@@ -24,6 +24,7 @@ struct MetalView: UIViewRepresentable {
 private struct Frame {
     var clip, inverse, last, light: simd_float4x4
     var eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit, lamp: V4
+    var solar, moon, weather, atmosphere: V4
 }
 
 private final class Pipelines {
@@ -162,11 +163,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func uniforms(_ state: Save, _ camera: V3, _ world: World,_ t: Targets,
                           _ o: Options,_ dt: Float,_ reset: Bool) -> (Frame,ViewState) {
         let w = Float(t.size.width), h = Float(t.size.height)
-        let angle = state.time*(2*Float.pi/900)
-        let sun = simd_normalize(V3(cos(angle),sin(angle),0.37))
-        let light = sun.y > 0 ? sun : -sun
-        let daylight = limited((sun.y+0.08)*6,0,1)
-        let lux = (sun.y>0 ? 3.9 : 0.14)*min(1,abs(sun.y)*8)
+        let climate = state.climate ?? Climate()
+        let bodies = Celestial(state.time,climate)
+        let light = bodies.key, lux = bodies.radiance
+        let daylight = bodies.day*(1-0.96*bodies.solarCover)
+        let haze = max(climate.fog,climate.rain*0.44)
         let x = 1/tan(o.fov*Float.pi/360), y = x*w/h, z: Float = 480/(0.05-480)
         let offsets: [SIMD2<Float>] = [[0,-0.167],[-0.25,0.167],[0.25,-0.389],[-0.375,-0.056],
                                       [0.125,0.278],[-0.125,-0.278],[0.375,0.056],[-0.438,0.389]]
@@ -192,12 +193,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             limits:V4(o.intensity,o.cutoff,o.transmission ? Float(o.interfaces) : 0,Float(o.caustics)),
             effects:V4(o.shadows ? Float(o.shadowSPP) : 0,o.shadowRange,o.sunSize*Float.pi/360,flag(o.colored)),
             medium:V4(o.ao ? Float(o.aoSPP) : 0,o.radius,Float(world.medium(at:camera).rawValue),range),
-            sky:V4(Float(o.clouds),flag(o.fog),state.time,0.045+daylight),
+            sky:V4(Float(o.clouds),flag(o.fog),Float(climate.elapsed.truncatingRemainder(dividingBy:32768)),
+                   0.014+daylight+bodies.moonlight*0.18),
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
             jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation,
-            lamp:V4(Float(world.lights.count),0,0,0))
+            lamp:V4(Float(world.lights.count),0,0,0),
+            solar:V4(bodies.solar,bodies.solarCover),moon:V4(bodies.moon,bodies.lunarCover),
+            weather:V4(climate.coverage,climate.rain,climate.wetness,climate.flash),
+            atmosphere:V4(haze,climate.visibleDiameter*Float.pi/360,bodies.day,state.time))
         return (f,ViewState(view:view,projection:proj,jitter:j,vertical:2*atan(1/y)*180/Float.pi,dt:dt,reset:reset))
     }
 

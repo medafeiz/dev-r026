@@ -24,6 +24,22 @@ precondition(initialProbe.position != CameraProbe.pose(67).position)
 precondition(CameraProbe.pose(67).position == CameraProbe.pose(97).position)
 
 var config = Terrain()
+var climate = Climate()
+climate.lunarDay = 0
+let alignment = Celestial(225,climate)
+precondition(alignment.solarCover>0.99 && alignment.sunlight<0.05)
+climate.lunarDay = 12
+let totality = Celestial(675,climate)
+precondition(totality.lunarCover>0.99 && totality.illuminated>0.99)
+climate.lunarDay = 4
+precondition(Celestial(675,climate).moonlight > totality.moonlight)
+climate.frozen = true; climate.weather = .storm; climate.local = false
+for _ in 0..<600 { climate.tick(1/60,terrain:config,at:.zero) }
+precondition(climate.lunarDay == 4 && climate.wetness>0.9 && climate.rain>0.9 && climate.elapsed>9)
+climate.weather = .clear
+for _ in 0..<900 { climate.tick(1/60,terrain:config,at:.zero) }
+precondition(climate.rain<0.01 && climate.wetness<1)
+print("PASS celestial alignment, eclipse light levels and independent wet weather clock")
 config.seed = -1729
 let key = Tile(-1,0)
 let a = config.generate(key,edits:[:])

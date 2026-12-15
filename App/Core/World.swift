@@ -15,6 +15,7 @@ struct Save: Codable {
     // Flowing cells store depth in eighths. A falling column has depth 8.
     var water: [Cell:UInt8]?
     var lamps: [Cell:LampSettings]?
+    var climate: Climate?
     init(_ title: String, _ config: Terrain) {
         name = String(title.prefix(48)); terrain = config
         let top = config.column(0,6).0
@@ -22,6 +23,7 @@ struct Save: Codable {
     }
     var valid: Bool {
         let p = player.position
+        if climate?.valid == false { return false }
         if let water {
             guard water.count <= edits.count,
                   water.allSatisfy({ edits[$0.key] == .water && (1...8).contains($0.value) }) else { return false }
@@ -134,6 +136,7 @@ final class World {
     var ready: [(Tile,[V4])] = []
     var message = ""
     var stepped: ((Block)->Void)?
+    var thunder: (()->Void)?
     private var walk: Float = 0
     private var liquid: Float = 0
     private var index: [Tile:[Cell:Block]] = [:]
@@ -176,6 +179,7 @@ final class World {
     }
     init(_ state: Save) {
         save = state
+        if save.climate == nil { save.climate = Climate() }
         queued = Set(state.flow)
         for (p,b) in state.edits { index[tile(p),default:[:]][p] = b }
     }
@@ -342,7 +346,14 @@ final class World {
         let old = player.position
         player.tick(dt,input,read)
         save.player = player
-        save.time = (save.time + dt).truncatingRemainder(dividingBy:900)
+        var climate = save.climate ?? Climate()
+        let before = Int(climate.elapsed+12)
+        climate.tick(dt,terrain:save.terrain,at:player.position)
+        if climate.weather == .storm && climate.rain>0.1 && Int(climate.elapsed+12) != before && Int(climate.elapsed+12)%17 == 0 {
+            thunder?()
+        }
+        if !climate.frozen { save.time = (save.time + dt).truncatingRemainder(dividingBy:900) }
+        save.climate = climate
         if player.grounded {
             walk += simd_distance(player.position,old)
             if walk > 1.8 { walk = 0; stepped?(read(cell(player.position-V3(0,0.1,0)))) }
