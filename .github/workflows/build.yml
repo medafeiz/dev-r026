@@ -31,9 +31,10 @@ jobs:
           xcodegen --version
       - name: Test portable game systems
         run: |
-          xcrun swiftc -O App/Core/*.swift Tests/main.swift -o "$RUNNER_TEMP/core"
+          set -eo pipefail
+          xcrun swiftc -O -g App/Core/*.swift Tests/main.swift -o "$RUNNER_TEMP/core"
           python3 Tests/fixtures.py "$RUNNER_TEMP"
-          "$RUNNER_TEMP/core" "$RUNNER_TEMP/good.mcpack" "$RUNNER_TEMP/bad.mcpack"
+          MEDALIGHT_PROFILE=1 "$RUNNER_TEMP/core" "$RUNNER_TEMP/good.mcpack" "$RUNNER_TEMP/bad.mcpack" | tee core.log
       - name: Generate and build Release
         run: |
           set -eo pipefail
@@ -62,6 +63,7 @@ jobs:
           name: Diagnostics
           path: |
             build.log
+            core.log
             Config/Info.plist
             validation.log
             menu.png

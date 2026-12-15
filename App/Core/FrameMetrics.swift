@@ -7,6 +7,26 @@ struct FrameMetrics {
     private(set) var metalPeak = 0
     private(set) var uploads = 0
     private(set) var stalls = 0
+    private(set) var heatSeconds = 0.0
+    private var elapsed = [Double](repeating:0,count:6)
+    private var events = [Int](repeating:0,count:6)
+    mutating func timing(_ stage: Int,_ ms: Double) {
+        guard elapsed.indices.contains(stage),ms.isFinite,ms>0 else { return }
+        elapsed[stage] += ms
+        events[stage] += 1
+    }
+    mutating func heat(_ ms: Double,_ serious: Bool) {
+        if serious && ms.isFinite && ms>0 { heatSeconds += ms/1000 }
+    }
+    var timings: String {
+        let stages = ["scene","scale","FG","present","AS only","CPU"]
+        var result = [String]()
+        for i in stages.indices {
+            let measurement = events[i]>0 ? String(format:"%.2f",elapsed[i]/Double(events[i])) : "n/a"
+            result.append(stages[i]+" "+measurement)
+        }
+        return "Mean ms · "+result.joined(separator:" · ")+String(format:" · serious %.2fs",heatSeconds)
+    }
     mutating func record(_ ms: Double, bytes: Int, uploaded: Bool) {
         metalPeak = max(metalPeak,bytes)
         if uploaded { uploads += 1 }

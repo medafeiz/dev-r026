@@ -466,6 +466,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     self.smoke.shown(self.game,size)
                 }
                 #endif
+                self.metrics.timing(stage,elapsed)
                 switch stage {
                 case 0: self.gpuMS = elapsed; self.rendered += 1
                 case 1: self.fxMS = elapsed
@@ -689,6 +690,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             cpuMS = (CACurrentMediaTime()-now)*1000
             if uniformReset { metrics = FrameMetrics() }
             metrics.record(uniformReset ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploadKey != nil)
+            metrics.timing(5,cpuMS)
+            if !uniformReset { metrics.heat(interval*1000,state == .serious) }
             previous = uniform; index += 1
             if stableSince == 0 { stableSince = now }
             if now-stableSince >= 10 && retry.failures > 0 { retry = RetryWindow() }
@@ -734,7 +737,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 if !world.message.isEmpty { notices.append(world.message) }
                 game.stats = info; game.warning = notices.joined(separator:" · ")
                 if game.options.debug {
-                    game.record(info+"\n"+metrics.summary+"\n"+game.warning)
+                    game.record(info+"\n"+metrics.summary+"\n"+metrics.timings+"\n"+game.warning)
                 }
                 let budget = 1000/Double(cap)
                 let work = gpuMS+fxMS+interpMS

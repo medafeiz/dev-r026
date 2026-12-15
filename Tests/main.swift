@@ -65,6 +65,10 @@ var metrics = FrameMetrics()
 for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }
 precondition(metrics.summary.contains("n=300") && metrics.uploads == 200)
 precondition(metrics.summary.contains("250.0/385.0/397.0"))
+metrics.timing(2,3); metrics.timing(2,5); metrics.timing(2,.nan); metrics.timing(5,10)
+metrics.heat(100,true); metrics.heat(100,false)
+precondition(metrics.timings.contains("FG 4.00") && metrics.timings.contains("scale n/a"))
+precondition(abs(metrics.heatSeconds-0.1)<0.0001)
 print("PASS bounded real-frame percentiles")
 let initialProbe = CameraProbe.pose(0)
 precondition(initialProbe.position == CameraProbe.pose(60).position)
@@ -567,3 +571,63 @@ precondition(Quality.performance.scale*1080==540)
 print("PASS streaming, boundary edit persistence, water, thermal limits and bad settings")
 print("PASS pack parsing and rejection")
 print("PASS terrain, apron, meshing, movement, collision, editing, recovery, options and scene")
+
+// CI host timings are for regression investigation only. No FPS extrapolation.
+func profileHost() {
+    func stamp() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+    func ms(_ start: UInt64) -> Double { Double(stamp()-start)*1e-6 }
+    func describe(_ title: String,_ times: [Double]) {
+        let ordered = times.sorted()
+        let p50 = ordered[(ordered.count-1)/2], p95 = ordered[(ordered.count*95+99)/100-1]
+        print(String(format:"PROFILE macOS CPU %@ n=%d median=%.3fms p95=%.3fms",title,times.count,p50,p95))
+    }
+    var terrain = Terrain()
+    terrain.seed = 170166
+    var keys = [Tile]()
+    for x: Int32 in -4...4 {
+        for z: Int32 in -4...4 where x*x+z*z<=16 { keys.append(Tile(x,z)) }
+    }
+    var generated = [Double](), meshed = [Double]()
+    var vertexCount = 0
+    for k in keys {
+        let from = stamp()
+        let chunk = terrain.generate(k,edits:[:])
+        generated.append(ms(from))
+        let start = stamp()
+        let vertices = chunk.mesh()
+        meshed.append(ms(start))
+        vertexCount += vertices.count
+    }
+    describe("generation",generated); describe("merged mesh",meshed)
+    let cache = HorizonCache()
+    var hops = [Double](), total = 0
+    for step in 0...10 {
+        let center = Tile(Int32(step),0)
+        let ring = HorizonRequest(center:center,detail:Options().detail,epoch:step,
+                                  detailed:Set(keys.map { $0 &+ center }))
+        let start = stamp()
+        let mesh = cache.build(ring,terrain:terrain,edits:[:])
+        let time = ms(start)
+        if step==0 {
+            print(String(format:"PROFILE seed 170166 · 49 detailed tiles %d vertices %d bytes · %d proxy tiles %d bytes · cold %.3fms",
+                vertexCount,vertexCount*16,mesh.tiles,mesh.bytes,time))
+        } else { hops.append(time) }
+        total += mesh.bytes
+    }
+    precondition(total>0 && vertexCount>0)
+    describe("one tile horizon shift",hops)
+    var animated = [Double](), count = 0
+    let animals = (0..<Fauna.capacity).map { n in
+        Animal(kind:Species.allCases[n%Species.allCases.count],position:V3(Float(n),60,0),yaw:Float(n))
+    }
+    for i in 0..<120 {
+        let start = stamp()
+        var model = ActorMesh()
+        for animal in animals { model.animal(animal,time:Float(i)*0.08,detailed:true) }
+        animated.append(ms(start))
+        count += model.vertices.count
+    }
+    precondition(count>0)
+    describe("20 articulated animals",animated)
+}
+if ProcessInfo.processInfo.environment["MEDALIGHT_PROFILE"] == "1" { profileHost() }
