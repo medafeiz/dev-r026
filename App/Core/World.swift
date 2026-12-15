@@ -197,6 +197,7 @@ final class World {
         guard read(p).adjustable, settings.valid else { return }
         if save.lamps == nil { save.lamps = [:] }
         save.lamps?[p] = settings
+        invalidateLighting(p,p)
         lightOrigin = nil
     }
     func refreshLights() {
@@ -215,16 +216,27 @@ final class World {
             return SceneEmitter(p,block,save.lamps?[p] ?? LampSettings(block))
         }
     }
-    private(set) var invalidation = V4.zero
+    private var pendingLighting: (Cell,Cell)?
+    private func invalidateLighting(_ a: Cell,_ b: Cell) {
+        if let (low,high) = pendingLighting {
+            pendingLighting = (simd_min(low,a),simd_max(high,b))
+        } else { pendingLighting = (a,b) }
+    }
+    var invalidation: V4 {
+        guard let (a,b) = pendingLighting else { return .zero }
+        let radius = 5+simd_distance(V3(a),V3(b))*0.5
+        return V4((V3(a)+V3(b)+V3(repeating:1))*0.5,radius)
+    }
+    // An acceleration-only submission does not run the history resolve.
+    // Keep changes until a scene command actually consumes them.
+    func lightingSubmitted() { pendingLighting = nil }
     func meshUploaded(_ key: Tile?) {
-        invalidation = .zero
         if let key, let chunk = chunks[key], chunk.emitters != (lightCells[key] ?? []) {
             lightCells[key] = chunk.emitters.isEmpty ? nil : chunk.emitters
             lightOrigin = nil
         }
         guard let key, let (a,b) = changedRegions.removeValue(forKey:key) else { return }
-        let radius = 5+simd_distance(V3(a),V3(b))*0.5
-        invalidation = V4((V3(a)+V3(b)+V3(repeating:1))*0.5,radius)
+        invalidateLighting(a,b)
     }
     init(_ state: Save) {
         save = state

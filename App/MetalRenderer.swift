@@ -697,10 +697,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
             let interval = clock.interval(now,reset:uniformReset)
-            let reset = uniformReset || interval>0.25 || (previous?.params.w ?? 0) != flag(o.path)
+            let cut = uniformReset || (previous?.params.w ?? 0) != flag(o.path)
                 || simd_distance(oldPosition,eye)>3
+            // A long gap breaks frame interpolation. Valid diffuse history
+            // on unchanged surfaces can still be reprojected after a stall.
+            let reset = cut || interval>0.25
             let dt = reset ? 1/Float(cap) : Float(interval)
-            let (uniform,camera) = uniforms(stateForView,eye,world,t,o,dt,reset)
+            let (uniform,viewState) = uniforms(stateForView,eye,world,t,o,dt,cut)
+            var camera = viewState
+            camera.reset = reset
             let i = index%2
             try encode(p,t,cb,o,uniform,i,world.lights)
             #if !targetEnvironment(simulator)
@@ -710,6 +715,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             #endif
             busy += 1
             submit(cb,0)
+            world.lightingSubmitted()
             #if canImport(MetalFX)
             if t.scaled {
                 let fx = try checked(p.queue.makeCommandBuffer())
