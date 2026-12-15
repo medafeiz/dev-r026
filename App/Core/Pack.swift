@@ -37,6 +37,13 @@ struct TileImage {
         guard let image = CGImageSourceCreateImageAtIndex(src,0,nil), image.width==w, image.height==h else {
             throw PackError("Invalid PNG data.")
         }
+        // Numerical maps must bypass color management and premultiplication.
+        // In particular an unused zero alpha must not zero the MER channels.
+        if dataMap, let raw = Self.dataChannels(image) {
+            width = min(w,h)
+            pixels = Self.stack(raw,w,h)
+            return
+        }
         let space = dataMap ? CGColorSpaceCreateDeviceRGB() : CGColorSpace(name:CGColorSpace.sRGB)!
         var bytes = [UInt8](repeating:0,count:w*h*4)
         let ok = bytes.withUnsafeMutableBytes { ptr -> Bool in
@@ -51,6 +58,30 @@ struct TileImage {
         }
         width = min(w,h)
         pixels = Self.stack(bytes,w,h)
+    }
+    private static func dataChannels(_ image: CGImage) -> [UInt8]? {
+        let w = image.width, h = image.height, stride = image.bytesPerRow
+        let order = image.bitmapInfo.rawValue & CGBitmapInfo.byteOrderMask.rawValue
+        let n = image.bitsPerPixel/8
+        guard image.bitsPerComponent==8, order==0 || order==CGBitmapInfo.byteOrder32Big.rawValue,
+              stride>=w*n, let data = image.dataProvider?.data, CFDataGetLength(data)>=stride*h,
+              let src = CFDataGetBytePtr(data) else { return nil }
+        let rgb = image.colorSpace?.model == .rgb
+        let gray = image.colorSpace?.model == .monochrome
+        let alpha = image.alphaInfo
+        guard (rgb && ((n==3 && alpha == .none) || (n==4 && (alpha == .last || alpha == .noneSkipLast)))) ||
+              (gray && ((n==1 && alpha == .none) || (n==2 && alpha == .last))) else { return nil }
+        var result = [UInt8](repeating:255,count:w*h*4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y*stride+x*n, j = (y*w+x)*4
+                result[j] = src[i]
+                result[j+1] = src[gray ? i : i+1]
+                result[j+2] = src[gray ? i : i+2]
+                if alpha == .last { result[j+3] = src[i+n-1] }
+            }
+        }
+        return result
     }
     private static func stack(_ rgba: [UInt8],_ w: Int,_ h: Int) -> [UInt8] {
         guard w>h else { return rgba }
@@ -98,9 +129,13 @@ struct TileImage {
         }
         return (min(w,h),stack(rgba,w,h))
     }
-    func at(_ x: Int,_ y: Int,_ extent: Int,frame: Int = 0) -> [UInt8] {
+    func texel(_ x: Int,_ y: Int,_ extent: Int,frame: Int = 0) -> SIMD4<UInt8> {
         let i = ((frame%frames)*width*width+y*width/extent*width+x*width/extent)*4
-        return Array(pixels[i..<(i+4)])
+        return SIMD4(pixels[i],pixels[i+1],pixels[i+2],pixels[i+3])
+    }
+    func at(_ x: Int,_ y: Int,_ extent: Int,frame: Int = 0) -> [UInt8] {
+        let v = texel(x,y,extent,frame:frame)
+        return [v.x,v.y,v.z,v.w]
     }
 }
 
@@ -109,6 +144,11 @@ struct Pack {
     private(set) var layers: [String] = []
     private(set) var selected = ""
     private(set) var report = "Original 16 × 16 materials"
+    struct Flipbook {
+        var ticks: Int
+        var order: [Int]
+    }
+    private(set) var flipbooks = [Int:Flipbook]()
     var extent: Int { max(16,images.values.map(\.width).max() ?? 0) }
     init() {}
     static func bytes(_ url: URL) throws -> Data {
@@ -160,13 +200,38 @@ struct Pack {
            let root = try? JSONSerialization.jsonObject(with:json,options:.json5Allowed) as? [String:Any] {
             mapped = root["texture_data"] as? [String:Any] ?? [:]
         }
+        var animations = [String:[String:Any]]()
+        if let data = try archive.read("textures/flipbook_textures.json") {
+            if let list = try? JSONSerialization.jsonObject(with:data,options:.json5Allowed) as? [[String:Any]] {
+                for value in list {
+                    if let key = value["atlas_tile"] as? String { animations[key.lowercased()] = value }
+                }
+            } else { issues.insert("Could not read flipbook metadata") }
+        }
         let keys = Block.allCases.map(\.packKey)+["grass_side","log_oak_top"]
         for id in 1..<keys.count {
             let key = keys[id]
             let item = mapped[key] as? [String:Any]
             let layer = item?["textures"]
-            let mappedName = (layer as? String) ?? (layer as? [String])?.first
-            let base = try Self.reference(mappedName ?? key,from:"textures/blocks")
+            let entry = (layer as? [Any])?.first ?? layer
+            let mappedName = (entry as? String) ?? ((entry as? [String:Any])?["path"] as? String)
+            var animation = animations[key]
+            let animatedName = animation?["flipbook_texture"] as? String
+            func stem(_ name: String) throws -> String {
+                var path = try Self.reference(name,from:"textures/blocks")
+                if path.hasSuffix(".png") || path.hasSuffix(".tga") { path.removeLast(4) }
+                return path
+            }
+            var base = try stem(mappedName ?? key)
+            if let animatedName {
+                let path = try stem(animatedName)
+                if [".png",".tga",".texture_set.json"].contains(where:{ archive.contains(path+$0) }) {
+                    base = path
+                } else {
+                    issues.insert("Missing flipbook for "+key)
+                    animation = nil
+                }
+            }
             let folder = base.split(separator:"/").dropLast().joined(separator:"/")
             var refs: [String:Any] = ["color":base]
             var explicit = false
@@ -180,6 +245,9 @@ struct Pack {
                 for (name,value) in obj {
                     if channels.contains(name) { refs[name] = value }
                     else { issues.insert("Unsupported channel "+name) }
+                }
+                if obj["normal"] != nil && obj["heightmap"] != nil {
+                    issues.insert("Normal and height both set for "+key)
                 }
             }
             var found = false
@@ -210,10 +278,24 @@ struct Pack {
                 total += image.pixels.count
                 guard total<=48*1024*1024 else { throw PackError("Mapped textures exceed 48 MiB decoded. Choose a smaller pack.") }
                 images[id*4+offset] = image
-                if image.frames>1 { issues.insert("Aligned animation strips play at 10 fps") }
                 found = true
             }
-            if found { recognized.append(key) }
+            if found {
+                recognized.append(key)
+                let n = (0..<4).compactMap { images[id*4+$0]?.frames }.max() ?? 1
+                if n>1 {
+                    let sequence = animation?["frames"] as? [Int]
+                    let ticks = animation?["ticks_per_frame"] as? Int ?? 2
+                    var order = Array(0..<n)
+                    if let sequence,!sequence.isEmpty,sequence.count<=1024,sequence.allSatisfy({ (0..<n).contains($0) }) {
+                        order = sequence
+                    } else if animation?["frames"] != nil { issues.insert("Invalid frame order for "+key) }
+                    if animation?["blend_frames"] as? Bool == true { issues.insert("Frame blending unsupported") }
+                    if animation == nil { issues.insert("Unspecified strips play at 10 fps") }
+                    if !(1...1200).contains(ticks) { issues.insert("Invalid frame duration for "+key) }
+                    flipbooks[id] = Flipbook(ticks:limited(ticks,1,1200),order:order)
+                }
+            }
         }
         guard !recognized.isEmpty else { throw PackError("No supported block layers. "+issues.sorted().prefix(3).joined(separator:" · ")) }
         report = "\(recognized.count) materials · \(images.count) layers · \(archive.fileCount-archive.used) unused files. Scripts ignored.\n"
@@ -233,16 +315,16 @@ struct AtlasPlan {
         let frame: Int
     }
     private(set) var frames = [Frame]()
-    private var faces = [(first: Int,length: Int)]()
+    private var faces = [(first: Int,book: Pack.Flipbook?)]()
     private(set) var animated = false
     init(_ pack: Pack) {
         let count = Block.allCases.count
-        var ranges: [(Int,Int)] = []
+        var ranges: [(Int,Pack.Flipbook?)] = []
         for id in 0..<(count+2) {
             let b = id==count ? Block.turf : id==count+1 ? Block.bark : Block(rawValue:UInt8(id))!
             let n = (0..<4).compactMap { pack.images[id*4+$0]?.frames }.max() ?? 1
             animated = animated || n>1
-            ranges.append((frames.count,n))
+            ranges.append((frames.count,pack.flipbooks[id]))
             for frame in 0..<n { frames.append(Frame(id:id,block:b,frame:frame)) }
         }
         for b in Block.allCases {
@@ -258,6 +340,9 @@ struct AtlasPlan {
         }
     }
     func slices(_ tick: Int) -> [UInt32] {
-        faces.map { UInt32(($0.first+tick%$0.length)*3) }
+        faces.map { first,book in
+            guard let book else { return UInt32(first*3) }
+            return UInt32((first+book.order[(tick/book.ticks)%book.order.count])*3)
+        }
     }
 }

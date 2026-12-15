@@ -117,7 +117,7 @@ private final class Pipelines {
     private var lastTick = 0
     func animate(_ now: Double) {
         guard layout.animated else { return }
-        let tick = Int(now*10)
+        let tick = Int(now*20)
         if tick != lastTick { slices = layout.slices(tick); lastTick = tick }
     }
     let depth, sameDepth: MTLDepthStencilState

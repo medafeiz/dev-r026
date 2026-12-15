@@ -43,6 +43,19 @@ with zipfile.ZipFile(folder / "layered.mcpack", "w", zipfile.ZIP_DEFLATED) as ar
         archive.writestr(f"Root/unused/{i}.txt", b"ignored", zipfile.ZIP_STORED)
 with zipfile.ZipFile(folder / "stored.mcpack", "w") as archive:
     archive.writestr("textures/blocks/stone.png", png)
+with zipfile.ZipFile(folder / "flipbook.mcpack", "w") as archive:
+    archive.writestr("textures/blocks/replacement.png", png)
+    numerical = png[:33] + chunk(b"IDAT", zlib.compress((b"\0" + bytes([7, 89, 176, 0]) * 16) * 16))
+    archive.writestr("textures/blocks/channels.png", numerical + chunk(b"IEND", b""))
+    archive.writestr("textures/blocks/replacement.texture_set.json",
+                     '{"minecraft:texture_set":{"metalness_emissive_roughness":"channels"}}')
+    archive.writestr("textures/blocks/ripples.tga", tga)
+    archive.writestr("textures/terrain_texture.json",
+                     '{"texture_data":{"stone":{"textures":[{"path":"textures/blocks/replacement.png"}]}}}')
+    archive.writestr("textures/flipbook_textures.json",
+                     '[{"flipbook_texture":"textures/blocks/ripples","atlas_tile":"water_still",'
+                     '"ticks_per_frame":3,"frames":[1,0,0],"blend_frames":true},'
+                     '{"flipbook_texture":"missing","atlas_tile":"stone"}]')
 corrupt = bytearray((folder / "stored.mcpack").read_bytes())
 corrupt[corrupt.index(png) + 12] ^= 1
 (folder / "crc.mcpack").write_bytes(corrupt)

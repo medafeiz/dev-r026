@@ -110,6 +110,10 @@ final class PackArchive {
         }
     }
 
+    func contains(_ relative: String) -> Bool {
+        entries[root+relative] != nil || (!selected.isEmpty && entries[root+"subpacks/"+selected+"/"+relative] != nil)
+    }
+
     func read(_ relative: String) throws -> Data? {
         let overlay = root+"subpacks/"+selected+"/"+relative
         let path = !selected.isEmpty && entries[overlay] != nil ? overlay : root+relative

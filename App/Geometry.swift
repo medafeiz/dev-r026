@@ -247,10 +247,21 @@ func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue,_ pla
     desc.usage = .shaderRead
     desc.storageMode = .shared
     let result = try checked(device.makeTexture(descriptor:desc))
+    typealias Pixel = SIMD4<UInt8>
+    var color = [Pixel](repeating:.zero,count:size*size)
+    var material = [Pixel](repeating:.zero,count:size*size)
+    var detail = [Pixel](repeating:.zero,count:size*size)
+    func upload(_ slice: Int,_ pixels: [Pixel]) {
+        pixels.withUnsafeBytes {
+            result.replace(region:MTLRegionMake2D(0,0,size,size),mipmapLevel:0,slice:slice,
+                withBytes:$0.baseAddress!,bytesPerRow:size*4,bytesPerImage:size*size*4)
+        }
+    }
     for (slice,item) in plan.frames.enumerated() {
         let key = item.id, b = item.block, frame = item.frame
-        var slices = [[UInt8]](repeating:[],count:3)
-        for i in 0..<3 { slices[i].reserveCapacity(size*size*4) }
+        let albedo = pack.images[key*4], mer = pack.images[key*4+1]
+        let normal = pack.images[key*4+2], height = pack.images[key*4+3]
+        let standard = Pixel(b.metal ? 255 : 0,b.emits ? (b.plant ? 50 : 255) : 0,b.roughness,255)
         let base = b.base
         for y in 0..<size {
             for x in 0..<size {
@@ -264,22 +275,19 @@ func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue,_ pla
                     if r == 11 { paint = Block.copper.base }
                     if r <= 7 { paint = r == 7 ? Block.cyanGlass.base : Block.obsidian.base }
                 }
-                let color: [UInt8] = [paint.x,paint.y,paint.z].map { UInt8(clamping:Int($0*255)+delta) }
-                let alpha: UInt8 = b == .water ? 9 : b.medium ? 6 : b.coverage(u,v)
-                let mer: [UInt8] = [b.metal ? 255 : 0,b.emits ? (b.plant ? 50 : 255) : 0,b.roughness,255]
-                slices[0] += pack.images[key*4]?.at(x,y,size,frame:frame) ?? (color+[alpha])
-                slices[1] += pack.images[key*4+1]?.at(x,y,size,frame:frame) ?? mer
-                var normal = pack.images[key*4+2]?.at(x,y,size,frame:frame) ?? [128,128,255,128]
-                normal[3] = pack.images[key*4+3]?.at(x,y,size,frame:frame)[0] ?? UInt8(clamping:128+delta)
-                slices[2] += normal
+                let i = y*size+x
+                color[i] = albedo?.texel(x,y,size,frame:frame) ??
+                    Pixel(UInt8(clamping:Int(paint.x*255)+delta),UInt8(clamping:Int(paint.y*255)+delta),
+                          UInt8(clamping:Int(paint.z*255)+delta),b == .water ? 9 : b.medium ? 6 : b.coverage(u,v))
+                material[i] = mer?.texel(x,y,size,frame:frame) ?? standard
+                var vector = normal?.texel(x,y,size,frame:frame) ?? Pixel(128,128,255,128)
+                vector.w = height?.texel(x,y,size,frame:frame).x ?? UInt8(clamping:128+delta)
+                detail[i] = vector
             }
         }
-        for layer in 0..<3 {
-            slices[layer].withUnsafeBytes {
-                result.replace(region:MTLRegionMake2D(0,0,size,size),mipmapLevel:0,slice:slice*3+layer,
-                    withBytes:$0.baseAddress!,bytesPerRow:size*4,bytesPerImage:size*size*4)
-            }
-        }
+        upload(slice*3,color)
+        upload(slice*3+1,material)
+        upload(slice*3+2,detail)
     }
     let cmd = try checked(queue.makeCommandBuffer()), encoder = try checked(cmd.makeBlitCommandEncoder())
     encoder.generateMipmaps(for:result)
