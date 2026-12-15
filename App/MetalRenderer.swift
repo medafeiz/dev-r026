@@ -183,7 +183,7 @@ private final class Pipelines {
         #if targetEnvironment(simulator)
         if CommandLine.arguments.contains("--observatory") {
             let test = try kernel("verifySampling")
-            let output = try checked(device.makeBuffer(length:32*16,options:.storageModeShared))
+            let output = try checked(device.makeBuffer(length:48*16,options:.storageModeShared))
             let plant = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let command = try checked(queue.makeCommandBuffer())
             let encoder = try checked(command.makeComputeCommandEncoder())
@@ -194,7 +194,7 @@ private final class Pipelines {
             encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
             encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
-            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:32)
+            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:48)
             let wind = plant.contents().bindMemory(to:V4.self,capacity:16)
             var moving = false
             for x in 0..<16 {
@@ -203,6 +203,10 @@ private final class Pipelines {
                 let hits: UInt32 = x%2==1 && (x/4)%2==1 ? 1 : 0
                 guard counts[x+16] == SIMD4<UInt32>(hits,4,4,4) else {
                     throw RenderFailure("Sparse sampling or surface rejection mismatch")
+                }
+                let ggx = counts[x+32]
+                guard ggx.x==64,ggx.y==64,(3066...3071).contains(Int(ggx.z)) else {
+                    throw RenderFailure("Visible GGX energy or normal check failed")
                 }
                 let v = wind[x]
                 guard v.x==0 && v.z==0 && v.w==0 && abs(v.y)<0.18 else { throw RenderFailure("Invalid wind displacement") }
@@ -277,6 +281,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     if CommandLine.arguments.contains("--observatory") {
                         self.game.record("T11 Metal sample budgets passed · center 4 · edge 2 · minimum 1 · disabled 0")
                         self.game.record("T04 Metal sample positions and depth rejection passed")
+                        self.game.record("T06 Metal GGX visibility and integrated energy passed")
                         self.game.record("T12 Metal wind passed · rooted plants, moving tips, static stone and distant cutoff")
                     }
                     #endif

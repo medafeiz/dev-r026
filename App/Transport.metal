@@ -159,13 +159,15 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
     float3 throughput=1, sum=0;
     for(int bounce=0;bounce<int(f.spec.x) && s.rough<=f.limits.y;bounce++) {
         float a=rnd(seed), b=rnd(seed);
-        float a2=powr(s.rough,4.f);
-        float3 h=direction(s.n,sqrt((1-a)/(1+(a2-1)*a)),2*pi*b);
+        if(dot(s.n,wo)<=0) break;
+        float alpha=s.rough*s.rough;
+        float3 h=visibleGGX(s.n,wo,alpha,a,b);
         float3 wi=reflect(-wo,h);
-        float nv=dot(s.n,wo),nl=dot(s.n,wi),vh=dot(wo,h);
-        if(nv<=0 || nl<=0 || vh<=0) break;
-        // GGX half-vector PDF, including the reflection Jacobian.
-        throughput*=fresnel(f0(s),vh)*smith(nv,a2)*smith(nl,a2)*vh/max(1e-5f,nv*dot(s.n,h));
+        float nl=dot(s.n,wi),vh=dot(wo,h);
+        if(nl<=0 || vh<=0) break;
+        // The visible-normal PDF cancels the outgoing Smith factor
+        // and reflection Jacobian. Remaining throughput is bounded.
+        throughput*=fresnel(f0(s),vh)*smith(nl,alpha*alpha);
         Hit hit=trace(scene,atlas,s.p,wi,f.spec.w);
         if(!hit.code) { sum+=throughput*skyAt(s.p,wi,f,true); break; }
         wo=-wi;

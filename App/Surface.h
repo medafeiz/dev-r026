@@ -223,6 +223,14 @@ static inline float3 f0(Surface s) {
     return mix(float3(clearBlock(s.id) ? r*r : 0.04f),s.color,s.metalness);
 }
 static inline float smith(float nv,float a2) { return 2*nv/max(0.0001f,nv+sqrt(a2+(1-a2)*nv*nv)); }
+// Dupuy & Benyoub (2023), spherical-cap GGX VNDF for isotropic materials.
+// Work in world space by scaling the components tangent to the surface.
+static inline float3 visibleGGX(float3 n,float3 wo,float alpha,float u,float v) {
+    float3 view=normalize(alpha*wo+(1-alpha)*dot(wo,n)*n);
+    float z=1-min(u,0.999999f)*(1+saturate(dot(n,view)));
+    float3 bisector=view+direction(n,z,2*pi*v);
+    return normalize(alpha*bisector+(1-alpha)*dot(bisector,n)*n);
+}
 static inline float3 diffuse(Surface s) { return s.color*(1-s.metalness)*(clearBlock(s.id) ? s.opacity : 1.f); }
 static inline float3 brdf(Surface s,float3 wo,float3 wi) {
     float3 h=normalize(wo+wi);

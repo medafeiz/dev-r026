@@ -116,6 +116,24 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
                       !sameLayer(8,0.98,9,0.98));
     }
     counts[16+tid]=check;
+    // With unit reflectance, alpha=1 and a normal view, integrating
+    // Smith masking over the upper half of the sphere yields 1 - ln(2).
+    float3 n=float3(0,1,0);
+    float mu=(float(tid)+0.1f)/16.f;
+    float3 eye=float3(sqrt(1-mu*mu),mu,0);
+    float energy=0;
+    uint visible=0,valid=0;
+    for(uint k=0;k<64;k++) {
+        float u=(float(k)+0.5f)/64.f, v=fract(float(k)*0.618034f);
+        float3 h=visibleGGX(n,eye,0.16f,u,v);
+        if(abs(length(h)-1)<0.0001f && h.y>0 && dot(eye,h)>0) visible++;
+        float nl=dot(n,reflect(-eye,h));
+        float weight=smith(max(nl,0.f),0.0256f);
+        if(weight>=0 && weight<=1.00001f) valid++;
+        float3 m=visibleGGX(n,n,1.f,u,v);
+        energy+=smith(max(0.f,reflect(-n,m).y),1.f);
+    }
+    counts[32+tid]=uint4(visible,valid,uint(energy*10000.f/64.f),0);
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),
