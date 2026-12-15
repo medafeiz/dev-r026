@@ -181,7 +181,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             spec:V4(o.reflections ? Float(o.specBounces) : 0,o.specSPP,Float(o.specDiv),o.specRange),
             limits:V4(o.intensity,o.cutoff,o.transmission ? Float(o.interfaces) : 0,Float(o.caustics)),
             effects:V4(o.shadows ? Float(o.shadowSPP) : 0,o.shadowRange,o.sunSize*Float.pi/360,flag(o.colored)),
-            medium:V4(o.ao ? Float(o.aoSPP) : 0,o.radius,Float(world.read(cell(camera)).rawValue),range),
+            medium:V4(o.ao ? Float(o.aoSPP) : 0,o.radius,Float(world.medium(at:camera).rawValue),range),
             sky:V4(Float(o.clouds),flag(o.fog),state.time,0.045+daylight),
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),

@@ -110,7 +110,7 @@ struct Terrain: Codable, Equatable {
         return (y,top,roll)
     }
 
-    func generate(_ key: Tile, edits: [Cell: Block]) -> Chunk {
+    func generate(_ key: Tile, edits: [Cell: Block], water: [Cell:UInt8] = [:]) -> Chunk {
         var result = Chunk(key)
         let ox = key.x * 16, oz = key.y * 16
         var trees: [Cell] = []
@@ -151,6 +151,7 @@ struct Terrain: Codable, Equatable {
         }
         if kind == .observatory { result.observatory() }
         for (position, value) in edits { result[position] = value }
+        for (p,level) in water { result.setWater(p,level) }
         return result
     }
 }
@@ -160,6 +161,10 @@ struct Chunk {
     private let minX: Int32, minZ: Int32
     // One-cell apron keeps surface decisions independent of streaming order.
     private var cells = [UInt8](repeating: 0, count: 18*18*256)
+    private var water: [Cell:UInt8] = [:]
+    mutating func setWater(_ p: Cell,_ level: UInt8?) {
+        if covers(p.x,p.z) { water[p] = level }
+    }
     init(_ id: Tile) { key = id; minX = id.x*16-1; minZ = id.y*16-1 }
     func covers(_ x: Int32, _ z: Int32) -> Bool {
         x >= minX && x < minX+18 && z >= minZ && z < minZ+18
@@ -215,6 +220,22 @@ struct Chunk {
                     p[axis] += layer; p[v] += row
                     while p[u] < origin[u]+16 {
                         let b = self[p], other = self[p &+ normal]
+                        if b == .water && !water.isEmpty {
+                            let height = Float(water[p] ?? 8)/8
+                            let bottom = other == .water ? Float(water[p &+ normal] ?? 8)/8 : 0
+                            if other == .air || other.cutout || (axis != 1 && other == .water && height>bottom) {
+                                var a = V3(p)
+                                if sign > 0 { a[axis] += axis == 1 ? height : 1 }
+                                if axis != 1 { a.y += bottom }
+                                var du = V3.zero, dv = V3.zero
+                                du[u] = 1; dv[v] = axis == 1 ? 1 : height-bottom
+                                let code = Float(Int(b.rawValue)*8+face)
+                                let q = V4(a,code), r = V4(a+du,code), s = V4(a+du+dv,code), t = V4(a+dv,code)
+                                vertices.append(contentsOf:[q,r,s,q,s,t])
+                            }
+                            p[u] += 1
+                            continue
+                        }
                         if b.plant {
                             // Two perpendicular, double-sided cutout cards share their
                             // world-space texture coordinates across raster and RT.

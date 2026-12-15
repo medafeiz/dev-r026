@@ -11,6 +11,9 @@ struct Save: Codable {
     var time: Float = 145
     var edits: [Cell: Block] = [:]
     var flow: [Cell] = []
+    // Water without an entry is a permanent source (including Phase 1 cells).
+    // Flowing cells store depth in eighths. A falling column has depth 8.
+    var water: [Cell:UInt8]?
     init(_ title: String, _ config: Terrain) {
         name = String(title.prefix(48)); terrain = config
         let top = config.column(0,6).0
@@ -18,6 +21,10 @@ struct Save: Codable {
     }
     var valid: Bool {
         let p = player.position
+        if let water {
+            guard water.count <= edits.count,
+                  water.allSatisfy({ edits[$0.key] == .water && (1...8).contains($0.value) }) else { return false }
+        }
         return (1...Self.currentVersion).contains(version) && name.count <= 48 && terrain.valid
             && player.slots.count == 9 && (0..<9).contains(player.slot)
             && player.yaw.isFinite && (-1.53...1.53).contains(player.pitch)
@@ -134,12 +141,19 @@ final class World {
     }
     init(_ state: Save) {
         save = state
+        queued = Set(state.flow)
         for (p,b) in state.edits { index[tile(p),default:[:]][p] = b }
     }
     func read(_ p: Cell) -> Block {
         if p.y < 0 { return .basalt }
         if p.y > 255 { return .air }
         return chunks[tile(p)]?[p] ?? .basalt
+    }
+    func medium(at location: V3) -> Block {
+        let p = cell(location), block = read(p)
+        if block == .water, let level = save.water?[p],
+           location.y-Float(p.y) > Float(level)/8 { return .air }
+        return block
     }
     func stream(_ range: Int) {
         let here = tile(cell(save.player.position))
@@ -173,9 +187,14 @@ final class World {
                 }
             }
             let snapshot = edits, existing = chunks[key]
+            var depths: [Cell:UInt8] = [:]
+            if existing == nil, let water = save.water {
+                for (p,b) in edits where b == .water { depths[p] = water[p] }
+            }
+            let levels = depths
             busy.insert(key)
             workers.addOperation { [weak self] in
-                let c = existing ?? terrain.generate(key,edits:snapshot)
+                let c = existing ?? terrain.generate(key,edits:snapshot,water:levels)
                 let mesh = c.mesh()
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
@@ -188,19 +207,33 @@ final class World {
             }
         }
     }
-    func change(_ p: Cell, _ block: Block) {
+    func change(_ p: Cell, _ block: Block, depth: UInt8? = nil) {
         guard Save.validCell(p), chunks[tile(p)] != nil else { return }
         guard save.edits.count < 200_000 || save.edits[p] != nil else { message = "World edit limit reached"; return }
+        let wasWater = read(p) == .water
+        let level = block == .water ? depth : nil
+        if let level {
+            if save.water == nil { save.water = [:] }
+            save.water?[p] = level
+        } else { save.water?[p] = nil }
         save.edits[p] = block
         index[tile(p),default:[:]][p] = block
         for k in Set([p,p &+ Cell(1,0,0),p &- Cell(1,0,0),p &+ Cell(0,0,1),p &- Cell(0,0,1)].map(tile)) {
             if chunks[k] != nil || busy.contains(k) {
                 chunks[k]?[p] = block
+                chunks[k]?.setWater(p,level)
                 revision[k,default:0] &+= 1
                 let old = changedRegions[k] ?? (p,p)
                 changedRegions[k] = (simd_min(old.0,p),simd_max(old.1,p))
                 dirty.insert(k)
                 ready.removeAll { $0.0 == k }
+            }
+        }
+        if block == .water || wasWater || Self.neighbors.contains(where:{ read(p &+ $0) == .water }) {
+            if block == .water || block == .air { enqueue(p) }
+            for offset in Self.neighbors {
+                let q = p &+ offset
+                if save.water?[q] != nil || (block == .water && read(q) == .air) { enqueue(q) }
             }
         }
     }
@@ -211,25 +244,49 @@ final class World {
         let p = place ? t.before : t.hit
         guard p.y >= 0 && p.y < 256, !place || (!player.overlaps(p) && read(p) == .air) else { return nil }
         change(p,place ? b : .air)
-        if place && b == .water && save.flow.count < 4096 { save.flow.append(p) }
-        if !place {
-            for d in Self.adjacent where read(p &- d) == .water && save.flow.count < 4096 { save.flow.append(p &- d) }
-        }
         return b
     }
-    static let adjacent = [Cell(0,-1,0),Cell(1,0,0),Cell(-1,0,0),Cell(0,0,1),Cell(0,0,-1)]
+    private static let down = Cell(0,-1,0)
+    private static let sides = [Cell(1,0,0),Cell(-1,0,0),Cell(0,0,1),Cell(0,0,-1)]
+    private static let neighbors = [down,Cell(0,1,0)]+sides
+    private var queued: Set<Cell>
+    private func enqueue(_ p: Cell) {
+        guard Save.validCell(p), !queued.contains(p) else { return }
+        guard save.flow.count < 4096 else { message = "Water update queue full"; return }
+        queued.insert(p)
+        save.flow.append(p)
+    }
     private func flow() {
-        // Finite volumes drop vertically or spill over a ledge. No infinite sources.
-        for _ in 0..<min(12,save.flow.count) {
-            let p = save.flow.removeFirst()
-            if chunks[tile(p)] == nil { save.flow.append(p); continue }
-            guard read(p) == .water, save.edits.count < 199_999 else { continue }
-            for d in Self.adjacent {
-                let q = p &+ d
-                if read(q) == .air && (d.y < 0 || read(q &+ Self.adjacent[0]) == .air) {
-                    change(p,.air); change(q,.water); save.flow.append(q)
-                    break
+        let batch = Array(save.flow.prefix(64))
+        save.flow.removeFirst(batch.count)
+        queued.subtract(batch)
+        for p in batch {
+            guard chunks[tile(p)] != nil else { enqueue(p); continue }
+            let b = read(p)
+            guard b == .air || b == .water else { continue }
+            if b == .water && save.water?[p] == nil {
+                // Sources never move. Wake the cells they could fill.
+                for offset in Self.neighbors where offset.y <= 0 {
+                    let q = p &+ offset
+                    if chunks[tile(q)] == nil || read(q) == .air { enqueue(q) }
                 }
+                continue
+            }
+            var level: UInt8 = 0
+            var missing = false
+            if read(p &- Self.down) == .water { level = 8 }
+            else {
+                for offset in Self.sides {
+                    let q = p &+ offset
+                    if chunks[tile(q)] == nil { missing = true; continue }
+                    guard read(q) == .water, read(q &+ Self.down).solid else { continue }
+                    level = max(level,(save.water?[q] ?? 8)-1)
+                }
+            }
+            if missing { enqueue(p) }
+            let old = save.water?[p] ?? 0
+            if level != old && (!missing || level>old) {
+                change(p,level>0 ? .water : .air,depth:level>0 ? level : nil)
             }
         }
     }
@@ -245,6 +302,6 @@ final class World {
             if walk > 1.8 { walk = 0; stepped?(read(cell(player.position-V3(0,0.1,0)))) }
         }
         liquid += dt
-        if liquid >= 0.18 { liquid = 0; flow() }
+        if liquid >= 0.16 { liquid -= 0.16; flow() }
     }
 }

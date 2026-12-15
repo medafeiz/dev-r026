@@ -141,9 +141,23 @@ precondition(live.invalidation == V4(0.5,57.5,4.5,5))
 live.meshUploaded(.zero)
 precondition(live.invalidation == .zero)
 live.change(Cell(1,61,4),.water)
-live.save.flow = [Cell(1,61,4)]
 for _ in 0..<12 { live.update(0.1,Controls()) }
 precondition(live.read(Cell(1,57,4)) == .water)
+precondition(live.read(Cell(1,61,4)) == .water && live.save.water?[Cell(1,61,4)] == nil)
+loadAroundPlayer(Tile(1,0))
+let source = Cell(15,57,8), across = Cell(16,57,8)
+live.change(source,.water)
+for _ in 0..<20 { live.update(0.1,Controls()) }
+precondition(live.read(across) == .water && live.save.water?[across] == 7)
+precondition(live.medium(at:V3(16.5,57.9,8.5)) == .air)
+precondition(live.medium(at:V3(16.5,57.4,8.5)) == .water)
+precondition(live.chunks[Tile(1,0)]!.mesh().contains { $0.y == 57.875 })
+try archive.write(live.save)
+precondition(archive.load(live.save.id)?.water?[across] == 7)
+live.change(source,.air)
+for _ in 0..<60 { live.update(0.1,Controls()) }
+precondition(live.read(across) == .air && live.save.flow.count <= 4096)
+print("PASS persistent sources, level mesh, cross-chunk flow and drainage")
 live.save.player.position.x = 81
 loadAroundPlayer(Tile(5,0))
 precondition(live.chunks[.zero] == nil)
@@ -202,6 +216,6 @@ proposal.linear = true
 let swap = GraphicsChange(before:prior,after:proposal)
 precondition(swap.samplerChanged && !swap.before.linear && swap.after.linear)
 precondition(Quality.performance.scale*1080==540)
-print("PASS streaming, boundary edit persistence, finite water, thermal limits and bad settings")
+print("PASS streaming, boundary edit persistence, water, thermal limits and bad settings")
 print("PASS pack parsing and rejection")
 print("PASS terrain, apron, meshing, movement, collision, editing, recovery, options and scene")
