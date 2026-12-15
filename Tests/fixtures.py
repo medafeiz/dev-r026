@@ -45,7 +45,13 @@ with zipfile.ZipFile(folder / "stored.mcpack", "w") as archive:
     archive.writestr("textures/blocks/stone.png", png)
 with zipfile.ZipFile(folder / "flipbook.mcpack", "w") as archive:
     archive.writestr("textures/blocks/replacement.png", png)
-    numerical = png[:33] + chunk(b"IDAT", zlib.compress((b"\0" + bytes([7, 89, 176, 0]) * 16) * 16))
+    # All five PNG filters and a split zlib payload. The map's transparent
+    # bytes are independent numeric values and must survive unchanged.
+    pixel = bytes([7, 89, 176, 0])
+    rows = [pixel * 16, pixel + bytes(60), bytes(64),
+            bytes(v - v // 2 for v in pixel) + bytes(60), bytes(64)]
+    encoded = zlib.compress(b"".join(bytes([y % 5]) + rows[y % 5] for y in range(16)))
+    numerical = png[:33] + chunk(b"IDAT", encoded[:9]) + chunk(b"IDAT", encoded[9:])
     archive.writestr("textures/blocks/channels.png", numerical + chunk(b"IEND", b""))
     archive.writestr("textures/blocks/replacement.texture_set.json",
                      '{"minecraft:texture_set":{"metalness_emissive_roughness":"channels"}}')

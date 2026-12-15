@@ -1,5 +1,9 @@
 import Foundation
 import simd
+import Darwin
+
+// CI pipes stdout through tee. Flush each checkpoint even on an optimized trap.
+setbuf(stdout,nil)
 
 precondition(Block.obsidian.rawValue == 19 && Block.beamLamp.rawValue == 52)
 for b in Block.allCases {
@@ -362,47 +366,58 @@ for count in [0,1,21,22,200,65536] {
     precondition(bad == nil)
 }
 if CommandLine.arguments.count == 3 {
+    func verifyPack(_ ok: Bool,_ name: String = "",line: Int = #line) {
+        if !ok {
+            print("FAIL T09 Tests/main.swift line \(line)",name)
+            exit(1)
+        }
+    }
     let pack = try Pack(data:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[1])))
-    precondition(pack.images.count == 2 && pack.extent == 16)
+    verifyPack(pack.images.count == 2 && pack.extent == 16)
     let bad = try? Pack(data:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2])))
-    precondition(bad == nil)
+    verifyPack(bad == nil)
     let folder = URL(fileURLWithPath:CommandLine.arguments[1]).deletingLastPathComponent()
     func fixture(_ name: String) throws -> Data { try Data(contentsOf:folder.appendingPathComponent(name+".mcpack")) }
     let large = try fixture("layered")
     let normals = try Pack(data:large)
     let stone = Int(Block.basalt.rawValue)*4
-    precondition(normals.selected=="normalmaps" && normals.layers==["heightmaps","normalmaps"])
-    precondition(normals.images[stone]?.frames==2 && normals.images[stone]?.at(0,0,2)==[220,30,10,255])
-    precondition(normals.images[stone]?.at(0,0,2,frame:1)==[5,210,60,255])
-    precondition(normals.images[stone+1]?.pixels==[32,48,64,255] && normals.report.contains("subsurface"))
+    verifyPack(normals.selected=="normalmaps" && normals.layers==["heightmaps","normalmaps"])
+    verifyPack(normals.images[stone]?.frames==2 && normals.images[stone]?.at(0,0,2)==[220,30,10,255])
+    verifyPack(normals.images[stone]?.at(0,0,2,frame:1)==[5,210,60,255])
+    verifyPack(normals.images[stone+1]?.pixels==[32,48,64,255] && normals.report.contains("subsurface"))
     let atlas = AtlasPlan(normals)
     let first = atlas.slices(0), second = atlas.slices(2)
     let grass = Int(Block.turf.rawValue)*6, log = Int(Block.bark.rawValue)*6
-    precondition(atlas.animated && first.count == Block.allCases.count*6)
-    precondition(first[grass] != first[grass+2] && first[grass+3] == first[Int(Block.earth.rawValue)*6])
-    precondition(first[log] != first[log+2] && first[log+2] == first[log+3])
-    precondition(first[Int(Block.basalt.rawValue)*6]+3 == second[Int(Block.basalt.rawValue)*6])
-    precondition(first == atlas.slices(1) && first == atlas.slices(4))
+    verifyPack(atlas.animated && first.count == Block.allCases.count*6)
+    verifyPack(first[grass] != first[grass+2] && first[grass+3] == first[Int(Block.earth.rawValue)*6])
+    verifyPack(first[log] != first[log+2] && first[log+2] == first[log+3])
+    verifyPack(first[Int(Block.basalt.rawValue)*6]+3 == second[Int(Block.basalt.rawValue)*6])
+    verifyPack(first == atlas.slices(1) && first == atlas.slices(4))
+    print("PASS T09 strip frame wrap and face remapping")
     let scheduled = try Pack(data:fixture("flipbook"))
     let timed = AtlasPlan(scheduled)
     let stoneFace = Int(Block.basalt.rawValue)*6
     let waterFace = Int(Block.water.rawValue)*6
-    precondition(scheduled.images[stone]?.at(0,0,16) == [123,34,91,255])
-    precondition(scheduled.images[stone+1]?.at(0,0,16) == [7,89,176,0])
-    precondition(timed.slices(0)[waterFace] == timed.slices(2)[waterFace])
-    precondition(timed.slices(0)[waterFace] == timed.slices(3)[waterFace]+3)
-    precondition(timed.slices(6)[waterFace] == timed.slices(3)[waterFace])
-    precondition(timed.slices(9) == timed.slices(0) && timed.slices(9)[stoneFace] == timed.slices(2)[stoneFace])
-    precondition(scheduled.report.contains("blending unsupported"))
-    precondition(scheduled.report.contains("Missing flipbook for stone"))
+    print("T09 synthetic flipbook",scheduled.report,"RGB",scheduled.images[stone]?.at(0,0,16) ?? [],
+          "MER",scheduled.images[stone+1]?.at(0,0,16) ?? [],"slices",[0,2,3,6,9].map { timed.slices($0)[waterFace] })
+    verifyPack(scheduled.images[stone]?.at(0,0,16) == [123,34,91,255])
+    verifyPack(scheduled.images[stone+1]?.at(0,0,16) == [7,89,176,0])
+    verifyPack(scheduled.images[stone+1]?.at(15,13,16) == [7,89,176,0])
+    verifyPack(scheduled.images[stone+1]?.at(0,9,16) == [7,89,176,0])
+    verifyPack(timed.slices(0)[waterFace] == timed.slices(2)[waterFace])
+    verifyPack(timed.slices(0)[waterFace] == timed.slices(3)[waterFace]+3)
+    verifyPack(timed.slices(6)[waterFace] == timed.slices(3)[waterFace])
+    verifyPack(timed.slices(9) == timed.slices(0) && timed.slices(9)[stoneFace] == timed.slices(2)[stoneFace])
+    verifyPack(scheduled.report.contains("blending unsupported"))
+    verifyPack(scheduled.report.contains("Missing flipbook for stone"))
     print("PASS object path, extension mapping, ordered flipbook and explicit duration")
     let heights = try Pack(data:large,layer:"heightmaps")
-    precondition(heights.images[stone]?.width==16 && heights.images[stone+3]?.pixels.first==177)
+    verifyPack(heights.images[stone]?.width==16 && heights.images[stone+3]?.pixels.first==177)
     let stored = try Pack(data:fixture("stored"))
-    precondition(stored.images.count==1)
+    verifyPack(stored.images.count==1)
     for name in ["ratio","crc","link","duplicate","escape"] {
         let bytes = try fixture(name)
-        precondition((try? Pack(data:bytes)) == nil,name)
+        verifyPack((try? Pack(data:bytes)) == nil,name)
     }
     print("PASS ZIP 8790 entries, comments, overlays, TGA RLE strip, constants, stored/Deflate and archive rejection")
 }

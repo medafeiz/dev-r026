@@ -39,7 +39,7 @@ struct TileImage {
         }
         // Numerical maps must bypass color management and premultiplication.
         // In particular an unused zero alpha must not zero the MER channels.
-        if dataMap, let raw = Self.dataChannels(image) {
+        if dataMap, let raw = try Self.rgbaData(data,w,h) ?? Self.dataChannels(image) {
             width = min(w,h)
             pixels = Self.stack(raw,w,h)
             return
