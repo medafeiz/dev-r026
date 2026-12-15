@@ -581,6 +581,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         let plan = policy.plan(game.options,hardware:game.features.hardware,
             interpolation:game.features.interpolation,display:maxHz,heat:Heat(rawValue:state.rawValue) ?? .critical,
             pressure:game.pressure,now:now)
+        #if !targetEnvironment(simulator)
+        p.geometry.limitScratch(plan.trim)
+        #endif
         if plan.trim { world.stream(plan.options.distance); p.geometry.purgeDistant(world) }
         if plan.pause {
             pending = nil
@@ -808,7 +811,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     #if targetEnvironment(simulator)
                     let counters = "Rendered \(rendered) in \(elapsed) s · presentation counters unavailable"
                     #else
-                    let counters = "Rendered \(rendered) · presented \(shown) · generated presented \(generated) in \(elapsed) s"
+                    let counters = "Rendered \(rendered) · presented \(shown) · generated presented \(generated) in \(elapsed) s\n"+scene.buildReport
                     #endif
                     game.record(game.stats+"\n"+counters+"\n"+metrics.summary+"\n"+metrics.timings+"\n"+game.warning)
                 }

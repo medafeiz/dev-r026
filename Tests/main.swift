@@ -593,6 +593,14 @@ for automatic in [false,true] {
     requested.interpolate = false
     precondition(at(32,.nominal).presentationRate == 120)
 }
+let smallScratch = BuildScratch(required:2048,resident:8192,trim:false)
+let largeScratch = BuildScratch(required:BuildScratch.cacheLimit+1,resident:8192,trim:false)
+let trimmedScratch = BuildScratch(required:2048,resident:8192,trim:true)
+precondition(smallScratch.additional==0 && smallScratch.retain)
+precondition(largeScratch.additional==BuildScratch.cacheLimit+1 && !largeScratch.retain)
+precondition(trimmedScratch.additional==2048 && !trimmedScratch.retain)
+precondition(BuildScratch(required:0,resident:0,trim:false).additional==256)
+print("PASS T08 acceleration scratch reuse, one-off limits and pressure release policy")
 var realClock = RenderClock()
 precondition(realClock.interval(1,reset:false)==0)
 realClock.submitted(1)

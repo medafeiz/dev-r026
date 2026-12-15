@@ -43,6 +43,16 @@ final class Geometry {
     var invalid = true
     #if !targetEnvironment(simulator)
     var scene: MTLAccelerationStructure?
+    private var scratch: MTLBuffer?
+    private var trimScratch = false
+    private var builds = 0, scratchAllocations = 0, scratchHits = 0
+    var buildReport: String {
+        "AS builds \(builds) · scratch allocated \(scratchAllocations) · reused \(scratchHits) · held \((scratch?.length ?? 0)/1024) KiB"
+    }
+    func limitScratch(_ trim: Bool) {
+        trimScratch = trim
+        if trim { scratch = nil }
+    }
     var bytes: Int { meshes.values.reduce(distant?.vertices.length ?? 0) { $0+$1.vertices.length+($1.blas?.size ?? 0) } }
     #else
     var bytes: Int { meshes.values.reduce(distant?.vertices.length ?? 0) { $0+$1.vertices.length } }
@@ -144,6 +154,7 @@ final class Geometry {
     #if !targetEnvironment(simulator)
     func invalidateAcceleration() {
         scene = nil
+        scratch = nil
         fillingAcceleration = false
         for m in meshes.values { m.blas = nil }
         invalid = true
@@ -151,18 +162,31 @@ final class Geometry {
     private func build(_ descriptor: MTLAccelerationStructureDescriptor,
                        _ cb: MTLCommandBuffer) throws -> MTLAccelerationStructure {
         let sizes = device.accelerationStructureSizes(descriptor:descriptor)
+        let plan = BuildScratch(required:sizes.buildScratchBufferSize,resident:scratch?.length ?? 0,trim:trimScratch)
         guard bytes+sizes.accelerationStructureSize < 228*1024*1024,
-              admits(sizes.accelerationStructureSize+sizes.buildScratchBufferSize),
+              admits(sizes.accelerationStructureSize+plan.additional),
               sizes.buildScratchBufferSize < 64*1024*1024 else { throw RenderFailure("Ray geometry limit") }
         let target = try checked(device.makeAccelerationStructure(size:sizes.accelerationStructureSize))
-        let scratch = try checked(device.makeBuffer(length:max(256,sizes.buildScratchBufferSize),options:.storageModePrivate))
+        // Each build gets a distinct encoder on the same tracked command
+        // queue. Never overlap writes within one encoder or use a heap alias.
+        let work: MTLBuffer
+        if plan.additional==0,let scratch {
+            work = scratch
+            scratchHits += 1
+        } else {
+            work = try checked(device.makeBuffer(length:plan.additional,options:[.storageModePrivate,.hazardTrackingModeTracked]))
+            if plan.retain { scratch = work }
+            scratchAllocations += 1
+        }
         let encoder = try checked(cb.makeAccelerationStructureCommandEncoder())
-        encoder.build(accelerationStructure:target,descriptor:descriptor,scratchBuffer:scratch,scratchBufferOffset:0)
+        encoder.build(accelerationStructure:target,descriptor:descriptor,scratchBuffer:work,scratchBufferOffset:0)
         encoder.endEncoding()
+        builds += 1
         return target
     }
     func update(_ cb: MTLCommandBuffer, enabled: Bool) throws -> Bool {
         guard enabled else {
+            scratch = nil
             if scene == nil && !fillingAcceleration && !invalid { return false }
             scene = nil
             fillingAcceleration = false

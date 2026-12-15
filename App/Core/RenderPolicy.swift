@@ -2,6 +2,19 @@ import Foundation
 
 enum Heat: Int { case nominal, fair, serious, critical }
 
+/// Reuse only modest scratch allocations. Large one-off builds must not
+/// permanently reserve working set needed for display and interpolation.
+struct BuildScratch {
+    static let cacheLimit = 4*1024*1024
+    let additional: Int
+    let retain: Bool
+    init(required: Int,resident: Int,trim: Bool) {
+        let length = max(256,required)
+        retain = !trim && length<=Self.cacheLimit
+        additional = retain && resident>=length ? 0 : length
+    }
+}
+
 struct RenderPlan {
     let options: Options
     let cap: Int
