@@ -259,6 +259,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var nextRender = 0.0
     private var applied = ""
     private var metrics = FrameMetrics()
+    private var measurementEpoch = 0
     private var probeClock = ProbeClock()
     #if targetEnvironment(simulator)
     private let smoke = SimulatorCheck()
@@ -498,6 +499,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     private func submit(_ cb: MTLCommandBuffer, _ stage: Int) {
         let token = generation
+        let epoch = measurementEpoch
         let transaction = staging
         #if targetEnvironment(simulator)
         let submittedView = game.cut
@@ -527,6 +529,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     self.smoke.shown(self.game,size)
                 }
                 #endif
+                guard self.measurementEpoch == epoch else { return }
                 self.metrics.timing(stage,elapsed)
                 switch stage {
                 case 0: self.gpuMS = elapsed; self.rendered += 1
@@ -546,6 +549,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let candidate = view.currentDrawable
         #endif
         guard let drawable = candidate else {
+            metrics.unavailable()
             if waiting.missed(CACurrentMediaTime()) { throw RenderFailure("Display drawable unavailable") }
             // Retry a real frame without re-encoding it. If an interpolated
             // frame is missed, the corresponding real frame still goes next.
@@ -575,11 +579,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         encoder.endEncoding()
         #if !targetEnvironment(simulator)
+        let epoch = measurementEpoch
         drawable.addPresentedHandler { [weak self] frame in
-            guard frame.presentedTime>0 else { return }
+            let stamp = frame.presentedTime
             DispatchQueue.main.async {
-                self?.shown += 1
-                if generated { self?.generated += 1 }
+                guard let self,self.measurementEpoch==epoch else { return }
+                self.metrics.presented(stamp,generated:generated)
+                guard stamp>0 else { return }
+                self.shown += 1
+                if generated { self.generated += 1 }
             }
         }
         #endif
@@ -740,6 +748,11 @@ final class Renderer: NSObject, MTKViewDelegate {
                 try measurement.sample(cb,p,t,uniform,world.lights,index:index,elapsed:seconds,game:game)
             }
             #endif
+            if uniformReset || warmed {
+                measurementEpoch &+= 1
+                metrics = FrameMetrics()
+                start = now; rendered = 0; shown = 0; generated = 0
+            }
             busy += 1
             submit(cb,0)
             world.lightingSubmitted()
@@ -777,10 +790,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             try present(actual,view,p,uniform,generated:false)
             #endif
             cpuMS = (CACurrentMediaTime()-now)*1000
-            if uniformReset || warmed {
-                metrics = FrameMetrics()
-                start = now; rendered = 0; shown = 0; generated = 0
-            }
             metrics.record(uniformReset || warmed ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploadKey != nil)
             metrics.timing(5,cpuMS)
             if !uniformReset { metrics.heat(interval*1000,state == .serious) }
@@ -835,7 +844,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     #if targetEnvironment(simulator)
                     let counters = "Rendered \(rendered) in \(elapsed) s · presentation counters unavailable"
                     #else
-                    let counters = "Rendered \(rendered) · presented \(shown) · generated presented \(generated) in \(elapsed) s\n"+scene.buildReport
+                    let counters = "Rendered \(rendered) · presented \(shown) · generated presented \(generated) in \(elapsed) s\n"+metrics.displaySummary+"\n"+scene.buildReport
                     #endif
                     game.record(game.stats+"\n"+counters+"\n"+metrics.summary+"\n"+metrics.timings+"\n"+game.warning)
                 }
