@@ -209,7 +209,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func encode(_ p: Pipelines,_ t: Targets,_ cb: MTLCommandBuffer,_ o: Options,
-                        _ uniform: Frame,_ player: Player,_ eye: V3,_ i: Int,_ lights: [SceneEmitter]) throws {
+                        _ uniform: Frame,_ i: Int,_ lights: [SceneEmitter]) throws {
         var f = uniform
         p.animate(CACurrentMediaTime())
         for shadow in [true,false] {
@@ -227,7 +227,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setDepthStencilState(p.depth)
             e.setFragmentTexture(p.atlas,index:0)
             e.setFragmentBytes(p.slices,length:p.slices.count*4,index:4)
-            p.geometry.draw(e,matrix:shadow ? f.light : f.clip,player:player,camera:eye)
+            p.geometry.draw(e,matrix:shadow ? f.light : f.clip)
             e.endEncoding()
         }
         func run(_ pipeline: MTLComputePipelineState, _ textures: [MTLTexture?],
@@ -436,6 +436,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             guard scene.ingest(world) else { game.reduceMemory(); stop("Geometry allocation failed"); return }
             world.meshUploaded(uploadKey)
             world.refreshLights()
+            let avatar = world.save.player
+            try scene.animate(world,eye:avatar.camera(world.read),now:now)
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
             let ready = try scene.update(cb,enabled:o.rt)
@@ -460,7 +462,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 || simd_distance(oldPosition,eye)>3
             let (uniform,camera) = uniforms(stateForView,eye,world,t,o,dt,reset)
             let i = index%2
-            try encode(p,t,cb,o,uniform,player,eye,i,world.lights)
+            try encode(p,t,cb,o,uniform,i,world.lights)
             busy += 1
             submit(cb,0)
             #if canImport(MetalFX)

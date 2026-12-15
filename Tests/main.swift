@@ -185,6 +185,30 @@ peaceful.survival = life
 try archive.write(peaceful)
 precondition(archive.load(peaceful.id)?.survival?.tool == .pick)
 print("PASS gathering, durability, crafting, furnace, hunger, fall, drowning and chest persistence")
+var herd = Fauna()
+let mother = Animal(kind:.tapir,position:V3(2,57,3),yaw:1)
+let mate = Animal(kind:.tapir,position:V3(3,57,3),yaw:2)
+herd.animals = [mother,mate]
+life.add(.wheat,2)
+precondition(herd.breed(near:V3(1,57,4),life:&life))
+precondition(herd.animals.count==3 && herd.animals[2].raised && !herd.breed(near:mother.position,life:&life))
+peaceful.fauna = herd
+try archive.write(peaceful)
+precondition(archive.load(peaceful.id)?.fauna?.animals.last?.juvenile == 120)
+for _ in 0..<500 { herd.tick(V3(1,57,4),terrain:config,read:floorBlock) }
+precondition(herd.valid && herd.animals.count<=Fauna.capacity)
+for species in Species.allCases {
+    var model = ActorMesh()
+    model.animal(Animal(kind:species,position:V3(0,57,0),yaw:0),time:1,detailed:true)
+    precondition(!model.vertices.isEmpty && model.vertices.count%6==0)
+    precondition(model.vertices.allSatisfy { (Int($0.w)&524288) != 0 && $0.y.isFinite })
+}
+var pose = AvatarPose(), idle = ActorMesh(), activeModel = ActorMesh()
+idle.explorer(player,pose,time:0)
+pose.tick(1/30,player,from:player.position-V3(0.2,0,0),wet:false)
+activeModel.explorer(player,pose,time:0)
+precondition(idle.vertices != activeModel.vertices)
+print("PASS fauna bounds, breeding, model geometry, persistence and joint motion")
 precondition(!Options.restore(Data([0])).rt)
 var o = Options.restore(try JSONEncoder().encode(Options()))
 precondition(o.bounces == 2 && o.giSPP == 1 && o.rt)

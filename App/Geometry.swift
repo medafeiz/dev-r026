@@ -23,6 +23,11 @@ final class Batch {
 }
 
 final class Geometry {
+    // Outside the legal terrain domain. Dynamic bodies share a separate
+    // primitive structure so moving joints never dirty a terrain BLAS.
+    private let actors = Tile(Int32.max,Int32.max)
+    private var actorTime = -1.0
+    private var showedPlayer = false
     var meshes: [Tile:Batch] = [:]
     var invalid = true
     #if !targetEnvironment(simulator)
@@ -44,10 +49,27 @@ final class Geometry {
     func trim(_ world: World) {
         guard trimmedEpoch != world.streamEpoch else { return }
         trimmedEpoch = world.streamEpoch
-        for key in meshes.keys where world.chunks[key] == nil {
+        for key in meshes.keys where key != actors && world.chunks[key] == nil {
             meshes[key] = nil
             invalid = true
         }
+    }
+    func animate(_ world: World,eye: V3,now: Double) throws {
+        let player = world.save.player
+        let visible = player.third && simd_distance(eye,player.eyes)>0.64
+        let animals = world.save.fauna?.animals ?? []
+        if !visible && !showedPlayer && now-actorTime<0.08 { return }
+        actorTime = now; showedPlayer = visible
+        var model = ActorMesh()
+        let time = Float(now.truncatingRemainder(dividingBy:4096))
+        if visible { model.explorer(player,world.pose,time:time) }
+        for a in animals {
+            let squared = simd_distance_squared(eye,a.position)
+            if squared<48*48 { model.animal(a,time:time,detailed:squared<22*22) }
+        }
+        guard !model.vertices.isEmpty || meshes[actors] != nil else { return }
+        meshes[actors] = model.vertices.isEmpty ? nil : try Batch(device,model.vertices)
+        invalid = true
     }
     func ingest(_ world: World) -> Bool {
         trim(world)
@@ -134,7 +156,7 @@ final class Geometry {
     }
 
     #endif
-    func draw(_ enc: MTLRenderCommandEncoder, matrix: simd_float4x4, player: Player, camera: V3) {
+    func draw(_ enc: MTLRenderCommandEncoder, matrix: simd_float4x4) {
         var m = matrix
         enc.setVertexBytes(&m,length:64,index:1)
         // Only cull the raster pass. Off-screen occluders and reflectors stay
@@ -142,7 +164,7 @@ final class Geometry {
         let row0 = m.transpose.columns.0, row1 = m.transpose.columns.1
         let row2 = m.transpose.columns.2, row3 = m.transpose.columns.3
         let planes = [row3+row0,row3-row0,row3+row1,row3-row1,row2,row3-row2]
-        for (key,mesh) in meshes {
+        for (key,mesh) in meshes where key != actors {
             let center = V4(Float(key.x*16+8),128,Float(key.y*16+8),1)
             let outside = planes.contains { plane in
                 let radius = 8*(abs(plane.x)+abs(plane.z))+128*abs(plane.y)
@@ -152,28 +174,9 @@ final class Geometry {
             enc.setVertexBuffer(mesh.vertices,offset:0,index:0)
             enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:mesh.count)
         }
-        guard player.third, simd_distance(camera,player.eyes)>0.64 else { return }
-        // A small clay explorer, built from the same block palette.
-        func box(_ anchor: V3, _ span: V3, _ material: Block) {
-            var points = [V4]()
-            for face in 0..<6 {
-                let axis = face/2, u = (axis+1)%3, v = (axis+2)%3
-                var a = anchor-span/2
-                if face%2 == 0 { a[axis] += span[axis] }
-                var x = V3.zero, y = V3.zero
-                x[u] = span[u]; y[v] = span[v]
-                for p in [a,a+x,a+x+y,a+x+y,a+y,a] {
-                    points.append(V4(player.position+p,Float(524288+Int(material.rawValue)*8+face)))
-                }
-            }
-            enc.setVertexBytes(points,length:points.count*16,index:0)
-            enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:points.count)
-        }
-        box(V3(0,player.height-0.24,0),V3(0.48,0.48,0.48),.copper)
-        box(V3(0,player.height-0.77,0),V3(0.55,0.6,0.38),.azure)
-        for sign: Float in [-1,1] {
-            box(V3(0.135*sign,0.34,0),V3(0.215,0.68,0.28),.obsidian)
-            box(V3(0.36*sign,player.height-0.82,0),V3(0.16,0.6,0.18),.coral)
+        if let mesh = meshes[actors] {
+            enc.setVertexBuffer(mesh.vertices,offset:0,index:0)
+            enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:mesh.count)
         }
     }
 }

@@ -52,6 +52,12 @@ static inline float3 reconstruct(float2 uv, float z, constant Frame &f) {
     return w.xyz/w.w;
 }
 static inline float3 normalFor(uint code) {
+    if((code&524288u)!=0) {
+        uint bits=((code>>11u)&255u)|((code>>20u)<<8u);
+        float a=float(bits&63u)*(pi/32)-pi;
+        float e=(float(bits>>6u)/63.f-0.5f)*pi;
+        return float3(cos(a)*cos(e),sin(e),sin(a)*cos(e));
+    }
     float3 n=0;
     n[(code&7u)/2u]=(code&1u) ? -1.f : 1.f;
     return n;
@@ -110,7 +116,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
         base.rgb*=1-0.19f*wet;
         mer.b=mix(mer.b,0.19f,wet);
     }
-    if((id==1 && (h.code&7u)!=3) || id==7 || id==8) {
+    if((h.code&524288u)==0 && ((id==1 && (h.code&7u)!=3) || id==7 || id==8)) {
         uint biome=(h.code>>20u)&3u;
         float3 foliage=biome==1 ? float3(1.02,0.96,0.58) : biome==2 ? float3(0.60,0.93,0.79) :
                        biome==3 ? float3(0.49,1.09,0.55) : float3(0.72,1.08,0.50);

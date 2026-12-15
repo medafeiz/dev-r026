@@ -50,6 +50,16 @@ struct SurvivalPanel: View {
                     Button("Sleep until dawn") { world.sleep(); game.resume() }.disabled(world.save.time<450)
                 }
             }
+            if let herd = world.save.fauna, let pair = herd.pair(near:world.save.player.position) {
+                Button("Breed \(herd.animals[pair.0].kind.rawValue) pair · 2 wheat") {
+                    var group = herd
+                    update { state in
+                        if group.breed(near:world.save.player.position,life:&state) {
+                            world.save.fauna = group
+                        }
+                    }
+                }.disabled(life.bag[.wheat,default:0]<2)
+            }
             Text("Select a block for slot \(world.save.player.slot+1). Use the hoe on grass or soil, then plant seedlings. Water nearby speeds growth. Aim at a bed at night to sleep.")
                 .font(.footnote).foregroundStyle(.secondary)
             LazyVGrid(columns:[GridItem(.adaptive(minimum:112))]) {

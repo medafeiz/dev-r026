@@ -17,6 +17,7 @@ struct Save: Codable {
     var lamps: [Cell:LampSettings]?
     var climate: Climate?
     var survival: Survival?
+    var fauna: Fauna?
     init(_ title: String, _ config: Terrain,survival peaceful: Bool = false) {
         name = String(title.prefix(48)); terrain = config
         let top = config.column(0,6).0
@@ -29,6 +30,7 @@ struct Save: Codable {
     var valid: Bool {
         let p = player.position
         if climate?.valid == false { return false }
+        if fauna?.valid == false { return false }
         if let survival, !survival.valid(edits) || player.flying { return false }
         if let water {
             guard water.count <= edits.count,
@@ -146,6 +148,8 @@ final class World {
     private var walk: Float = 0
     private var liquid: Float = 0
     private var cropTime: Float = 0
+    private var animalTime: Float = 0
+    private(set) var pose = AvatarPose()
     private var index: [Tile:[Cell:Block]] = [:]
     private var changedRegions = [Tile:(Cell,Cell)]()
     private var lightCells = [Tile:Set<Cell>]()
@@ -187,6 +191,7 @@ final class World {
     init(_ state: Save) {
         save = state
         if save.climate == nil { save.climate = Climate() }
+        pose.yaw = state.player.yaw
         queued = Set(state.flow)
         for (p,b) in state.edits { index[tile(p),default:[:]][p] = b }
     }
@@ -300,6 +305,7 @@ final class World {
         let b = place ? player.slots[player.slot] : read(t.hit)
         let p = place ? t.before : t.hit
         message = ""
+        pose.interact = 1
         guard Save.validCell(p), chunks[tile(p)] != nil, save.edits.count<200000 || save.edits[p] != nil else { return nil }
         if var life = save.survival {
             if place && life.tool == .hoe && [.turf,.earth].contains(read(t.hit)) && t.before.y>t.hit.y {
@@ -376,6 +382,15 @@ final class World {
         let downward = -player.velocity
         player.tick(dt,input,read)
         save.player = player
+        let wet = medium(at:player.position+V3(0,0.6,0)) == .water
+        pose.tick(dt,player,from:old,wet:wet)
+        animalTime += dt
+        if animalTime >= 0.1 {
+            animalTime -= 0.1
+            var herd = save.fauna ?? Fauna()
+            herd.tick(player.position,terrain:save.terrain,read:read)
+            save.fauna = herd
+        }
         if save.survival != nil {
             let underwater = medium(at:player.eyes) == .water
             let impact: Float = player.grounded && medium(at:player.position) != .water ? downward : 0
