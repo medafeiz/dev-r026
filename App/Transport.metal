@@ -275,6 +275,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     // Dynamic fragments and the outer raster horizon retain their primary depth.
     if(f.params.w>0 && (code&(524288u|4194304u))==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
+    uint mask=0;
     float3 albedo=0;
     float3 c=0;
     if(h.code) {
@@ -284,11 +285,16 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         float4 diffuseConfig=f.gi;
         diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
         float z=depth.read(tid);
-        int ng=guidedBudget(diffuseConfig,tid,uint(f.params.x),code,z,codes,depth);
-        int nr=s.rough<=f.limits.y ? guidedBudget(f.spec,tid,uint(f.params.x),code,z,codes,depth) : 0;
         float3 cameraWeight=exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
-        if(ng>0 && peak(albedo)>0) {
+        uint m=uint(f.medium.z);
+        uint next=dot(d,s.axis)<0 ? s.id : s.outside;
+        float eta=ior(m)/ior(next);
+        float cosine=dot(d,s.n);
+        bool internal=clearBlock(s.id) && f.limits.z>0 && eta*eta*(1-cosine*cosine)>1;
+        mask=effectMask(albedo,s.rough,f.limits.y,internal);
+        int ng=(mask&1u) ? guidedBudget(diffuseConfig,tid,uint(f.params.x),code,z,codes,depth) : 0;
+        if(ng>0) {
             uint start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
             for(int i=0;i<ng;i++) {
                 float2 pair=diffusePair(tid.x+tid.y*7589u,start+uint(i));
@@ -296,13 +302,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             }
             g=float4(g.rgb/float(ng),1);
         }
-        // Total internal reflection is already followed at full energy by through().
-        uint m=uint(f.medium.z);
-        uint next=dot(d,s.axis)<0 ? s.id : s.outside;
-        float eta=ior(m)/ior(next);
-        float cosine=dot(d,s.n);
-        bool internal=clearBlock(s.id) && f.limits.z>0 && eta*eta*(1-cosine*cosine)>1;
-        if(nr>0 && !internal) {
+        int nr=(mask&2u) ? guidedBudget(f.spec,tid,uint(f.params.x),code,z,codes,depth) : 0;
+        if(nr>0) {
             for(int i=0;i<nr;i++) r.rgb+=glossy(s,-d,scene,atlas,shadow,f,seed);
             r=float4(cameraWeight*r.rgb/float(nr),1);
         }
@@ -331,7 +332,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         }
         c=finish(c,h,d,f,shadow,atlas);
     } else { c=haze(skyLight(d,f,true),uint(f.medium.z),18); }
-    raw.write(float4(clamp(c,0.f,64.f),1),tid);
+    raw.write(float4(clamp(c,0.f,64.f),float(mask)),tid);
     gi.write(clamp(g,0.f,64.f),tid);
     spec.write(clamp(r,0.f,64.f),tid);
     modulation.write(float4(albedo,1),tid);

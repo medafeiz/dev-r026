@@ -67,6 +67,12 @@ static inline float coneFactor(Emitter e,float3 direction) {
 }
 constant float pi = 3.14159265f;
 static inline float peak(float3 c) { return max(c.r,max(c.g,c.b)); }
+// Store eligibility separately from the sparse sample's validity. A rough
+// texel must never acquire a neighboring glossy texel's reflection. TIR
+// is carried by the current transmission path when interfaces are enabled.
+static inline uint effectMask(float3 modulation,float rough,float cutoff,bool tir) {
+    return (peak(modulation)>0 ? 1u : 0u) | (rough<=cutoff && !tir ? 2u : 0u);
+}
 static inline uint nextBits(thread uint &s) {
     s = 1664525u*s+1013904223u;
     uint x = ((s >> ((s >> 28u)+4u)) ^ s)*277803737u;

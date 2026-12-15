@@ -183,7 +183,7 @@ private final class Pipelines {
         #if targetEnvironment(simulator)
         if CommandLine.arguments.contains("--observatory") {
             let test = try kernel("verifySampling")
-            let output = try checked(device.makeBuffer(length:48*16,options:.storageModeShared))
+            let output = try checked(device.makeBuffer(length:64*16,options:.storageModeShared))
             let plant = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let command = try checked(queue.makeCommandBuffer())
             let encoder = try checked(command.makeComputeCommandEncoder())
@@ -194,7 +194,7 @@ private final class Pipelines {
             encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
             encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
-            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:48)
+            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:64)
             let wind = plant.contents().bindMemory(to:V4.self,capacity:16)
             var moving = false
             for x in 0..<16 {
@@ -205,6 +205,9 @@ private final class Pipelines {
                     throw RenderFailure("Sparse sampling or surface rejection mismatch")
                 }
                 let ggx = counts[x+32]
+                guard counts[x+48] == SIMD4<UInt32>(0,1,2,3) else {
+                    throw RenderFailure("Diffuse and reflection eligibility mismatch")
+                }
                 guard ggx.w==65535 else { throw RenderFailure("Sparse diffuse coverage failed") }
                 guard ggx.x==64,ggx.y==64,(3066...3071).contains(Int(ggx.z)) else {
                     throw RenderFailure("Visible GGX energy or normal check failed")
@@ -286,6 +289,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         self.game.record("T04 Metal sample positions and depth rejection passed")
                         self.game.record("T04 Metal diffuse quarter-rate sequence covered all 16 cells")
                         self.game.record("T06 Metal GGX visibility and integrated energy passed")
+                        self.game.record("T06 Metal rough cutoff and internal reflection masks passed")
                         self.game.record("T12 Metal wind passed · rooted plants, moving tips, static stone and distant cutoff")
                     }
                     #endif

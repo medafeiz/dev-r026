@@ -86,7 +86,7 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
         }
         c=finish(c,h,d,f,shadow,atlas);
     } else c=haze(skyLight(d,f,true),uint(f.medium.z),18);
-    raw.write(float4(c,1),tid);
+    raw.write(float4(c,0),tid);
 }
 
 using Input=texture2d<float,access::read>;
@@ -143,6 +143,10 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
         cells|=1u<<(bin.x+4*bin.y);
     }
     counts[32+tid]=uint4(visible,valid,uint(energy*10000.f/64.f),cells);
+    counts[48+tid]=uint4(effectMask(float3(0),0.2f,0.5f,true),
+                         effectMask(float3(1),0.6f,0.5f,false),
+                         effectMask(float3(0),0.5f,0.5f,false),
+                         effectMask(float3(1),0.2f,0.5f,false));
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),
@@ -204,15 +208,23 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float2 key=float2(code&2047u,code>>11u);
 
     // Direct, transmission, sky and glossy radiance stay on the current frame.
-    float3 reflected=gatherSparse(spec,codes,depth,tid,code,z,f.spec,uint(f.params.x),true).rgb;
-    direct.write(float4(raw.read(tid).rgb+reflected,1),tid);
+    float4 lighting=raw.read(tid);
+    uint mask=uint(lighting.a);
+    if((mask&2u)!=0)
+        lighting.rgb+=gatherSparse(spec,codes,depth,tid,code,z,f.spec,uint(f.params.x),true).rgb;
+    direct.write(float4(lighting.rgb,1),tid);
+    if(f.gi.x==0 || (mask&1u)==0) {
+        filtered.write(float4(0),tid);
+        guide.write(float4(key,0,dist),tid);
+        return;
+    }
     float4 diffuseConfig=f.gi;
     diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
     float4 g=gatherSparse(gi,codes,depth,tid,code,z,diffuseConfig,uint(f.params.x),false);
     float y=luminanceGI(g.rgb);
     float moment=y*y;
     bool changed=f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w;
-    if(f.gi.x>0 && code>0 && (code&524288u)==0 && !changed && f.params.z==0 && prev.w>0.001 &&
+    if(code>0 && (code&524288u)==0 && !changed && f.params.z==0 && prev.w>0.001 &&
        all(last>0) && all(last<1) && !clearBlock((code>>3u)&255u)) {
         float2 pixel=last*size-0.5;
         int2 corner=int2(floor(pixel));
@@ -312,7 +324,8 @@ kernel void postprocess(constant Frame &f [[buffer(0)]],Input filtered [[texture
     float4 base=guide.read(tid);
     float3 c=direct.read(tid).rgb;
     if(f.gi.x>0 && any(base.xy>0)) {
-        c+=modulation.read(tid).rgb*smoothGI(filtered,guide,tid,high,base);
+        float3 albedo=modulation.read(tid).rgb;
+        if(peak(albedo)>0) c+=albedo*smoothGI(filtered,guide,tid,high,base);
     }
     float w=1;
     float3 glow=0;
