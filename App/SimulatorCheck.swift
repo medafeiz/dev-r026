@@ -11,9 +11,15 @@ final class SimulatorCheck {
     private var time: Float = 0
     private var beforeFailure: Options?
     private var restored = false
+    private var missed = false
     private var exitAttempted = false, exitRecovered = false
     private(set) var injectFailure = false
     private let token = CommandLine.arguments.last ?? ""
+    func missDrawable(_ game: Game) -> Bool {
+        guard pass==1,!missed,game.change != nil,CommandLine.arguments.contains("--observatory") else { return false }
+        missed = true
+        return true
+    }
     func rolledBack(_ game: Game,_ height: Int?) {
         guard injectFailure else { return }
         injectFailure = false
@@ -36,6 +42,7 @@ final class SimulatorCheck {
         }
         switch pass {
         case 0,1:
+            if pass==1 && missed { game.record("T03 recovered pending frame after missing drawable "+token) }
             game.record("T03 completed raster output \(dimensions.outWidth)x\(dimensions.outHeight)")
             pass += 1
             game.pause(); game.editOptions()

@@ -247,6 +247,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var outstanding = 0
     private var staging: UUID?
     private var pending: MTLTexture?
+    private var waiting = DrawableWait()
     private var previous: Frame?
     private var index = 0, lastCut = -1, busy = 0, adaptive = 0
     private var policy = RenderPolicy()
@@ -538,12 +539,25 @@ final class Renderer: NSObject, MTKViewDelegate {
         cb.commit()
     }
 
-    private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, _ frame: Frame,generated: Bool) {
-        guard let drawable = view.currentDrawable, let cmd = p.queue.makeCommandBuffer() else { return }
+    private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, _ frame: Frame,generated: Bool) throws {
+        #if targetEnvironment(simulator)
+        let candidate = smoke.missDrawable(game) ? nil : view.currentDrawable
+        #else
+        let candidate = view.currentDrawable
+        #endif
+        guard let drawable = candidate else {
+            if waiting.missed(CACurrentMediaTime()) { throw RenderFailure("Display drawable unavailable") }
+            // Retry a real frame without re-encoding it. If an interpolated
+            // frame is missed, the corresponding real frame still goes next.
+            if !generated { pending = texture }
+            return
+        }
+        waiting = DrawableWait()
+        let cmd = try checked(p.queue.makeCommandBuffer(),"Display command buffer unavailable")
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
         pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
-        guard let encoder = cmd.makeRenderCommandEncoder(descriptor:pass) else { return }
+        let encoder = try checked(cmd.makeRenderCommandEncoder(descriptor:pass),"Display encoder unavailable")
         encoder.setRenderPipelineState(p.display)
         encoder.setFragmentTexture(texture,index:0)
         encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
@@ -577,6 +591,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard !game.paused, let world = game.world, let p = gpu, let device = game.device,
               view.bounds.height>0, view.bounds.width>0 else { return }
         let now = CACurrentMediaTime()
+        if lastCut != game.cut { waiting = DrawableWait() }
         if staging != game.change?.id {
             guard outstanding == 0 else { return }
             staging = game.change?.id
@@ -615,7 +630,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
         if let frame = pending, let previous, lastCut == game.cut {
-            pending = nil; present(frame,view,p,previous,generated:false)
+            pending = nil
+            do { try present(frame,view,p,previous,generated:false) }
+            catch { stop(error.localizedDescription) }
             return
         }
         pending = nil
@@ -752,12 +769,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let fx = try checked(p.queue.makeCommandBuffer())
                 t.interpolate(fx,camera,i); submit(fx,2)
                 if !reset {
-                    present(generated,view,p,uniform,generated:true)
+                    try present(generated,view,p,uniform,generated:true)
                     pending = actual
-                } else { present(actual,view,p,uniform,generated:false) }
-            } else { present(actual,view,p,uniform,generated:false) }
+                } else { try present(actual,view,p,uniform,generated:false) }
+            } else { try present(actual,view,p,uniform,generated:false) }
             #else
-            present(actual,view,p,uniform,generated:false)
+            try present(actual,view,p,uniform,generated:false)
             #endif
             cpuMS = (CACurrentMediaTime()-now)*1000
             if uniformReset || warmed {

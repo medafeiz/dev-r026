@@ -55,6 +55,7 @@ if ! test -s simulator.log; then
 fi
 cat simulator.log
 grep -Fq "$marker" simulator.log
+grep -Fq "T03 recovered pending frame after missing drawable $probe" simulator.log
 grep -Fq "T03 injected failure restored settings, targets and next frame $probe" simulator.log
 grep -Fq "$camera" simulator.log
 grep -Fq "T10 failed exit retained world and retry saved latest snapshot $probe" simulator.log

@@ -62,6 +62,19 @@ struct RenderClock {
     mutating func submitted(_ now: Double) { previous = now }
 }
 
+/// Nil drawables can be transient. Allow a short gap before invoking
+/// transaction rollback or the bounded renderer recovery path.
+struct DrawableWait {
+    private var start: Double?
+    private var count = 0
+    mutating func missed(_ now: Double) -> Bool {
+        let first = start ?? now
+        start = first
+        count += 1
+        return count >= 3 && now-first >= 0.5
+    }
+}
+
 /// Bounded retries after an allocation or API error, independent of GPU timing.
 struct RetryWindow {
     private(set) var failures = 0
