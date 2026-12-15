@@ -69,6 +69,23 @@ print("PASS bounded real-frame percentiles")
 let initialProbe = CameraProbe.pose(0)
 precondition(initialProbe.position == CameraProbe.pose(60).position)
 precondition(initialProbe.position != CameraProbe.pose(67).position)
+let chamber = CameraProbe.diffuseRoom()
+precondition(chamber.valid && chamber.edits.values.filter { $0.emits }.count==4)
+let receiverCell = cell(CameraProbe.receiver-V3(0,0,0.01))
+precondition(chamber.edits[receiverCell] == .chalk)
+let axial = chamber.player.target { chamber.edits[$0] ?? .air }
+precondition(axial?.hit == receiverCell)
+for (point,material) in chamber.edits where material.emits {
+    precondition(Float(point.z+1)<CameraProbe.receiver.z)
+    let via = V3(1,34.5,3.99)
+    let direction = V3(point)+V3(repeating:0.5)-via
+    let atOpening = via+direction*((-4-via.z)/direction.z)
+    precondition(chamber.edits[cell(atOpening-V3(0,0,0.02))] == .air)
+}
+var temporal = TemporalVariance()
+for d: Double in [1,2,3,.nan,-1] { temporal.add(d) }
+precondition(temporal.count==3 && temporal.rejected==2 && temporal.mean==2 && temporal.variance==1)
+print("PASS T04 baffled receiver, return-wall visibility and temporal variance arithmetic")
 precondition(CameraProbe.pose(67).position == CameraProbe.pose(97).position)
 
 var config = Terrain()

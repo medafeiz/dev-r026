@@ -27,6 +27,87 @@ private struct Frame {
     var solar, moon, weather, atmosphere: V4
 }
 
+#if !targetEnvironment(simulator)
+private final class DiffuseMeasurement {
+    let paths, receiver: MTLComputePipelineState
+    private let output: MTLBuffer
+    private static let count = 4096
+    private var recorded = false
+    private var lastBin = -1
+    private var stats = TemporalVariance()
+    init(_ d: MTLDevice,_ library: MTLLibrary) throws {
+        paths = try d.makeComputePipelineState(function:checked(library.makeFunction(name:"measureDiffuse")))
+        receiver = try d.makeComputePipelineState(function:checked(library.makeFunction(name:"measureReceiver")))
+        output = try checked(d.makeBuffer(length:Self.count*16+4*256,options:.storageModeShared))
+    }
+    func sample(_ cb: MTLCommandBuffer,_ pipeline: Pipelines,_ targets: Targets,_ frame: Frame,
+                _ lights: [SceneEmitter],index: Int,elapsed: Double,game: Game) throws {
+        guard lights.count==4, let scene = pipeline.geometry.scene else { return }
+        var f = frame
+        let n = Self.count
+        let first = !recorded
+        let offset = n*16+(index%4)*256
+        let enc = try checked(cb.makeComputeCommandEncoder())
+        enc.setBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
+        if first {
+            enc.setComputePipelineState(paths)
+            enc.setAccelerationStructure(scene,bufferIndex:1)
+            enc.setBuffer(output,offset:0,index:2)
+            enc.setBytes(lights,length:lights.count*MemoryLayout<SceneEmitter>.stride,index:3)
+            enc.setBytes(pipeline.slices,length:pipeline.slices.count*4,index:4)
+            enc.setTexture(pipeline.atlas,index:0); enc.setTexture(targets.shadow,index:1)
+            enc.setSamplerState(pipeline.sampler,index:0)
+            for b in pipeline.geometry.meshes.values {
+                if let blas = b.blas { enc.useResource(blas,usage:.read) }
+            }
+            enc.dispatchThreads(MTLSize(width:n,height:1,depth:1),
+                threadsPerThreadgroup:MTLSize(width:paths.threadExecutionWidth,height:1,depth:1))
+            recorded = true
+        }
+        enc.setComputePipelineState(receiver)
+        enc.setBuffer(output,offset:offset,index:2)
+        enc.setTexture(targets.history[index%2],index:0)
+        enc.setTexture(targets.guides[index%2],index:1)
+        enc.setTexture(targets.modulation,index:2)
+        let one = MTLSize(width:1,height:1,depth:1)
+        enc.dispatchThreads(one,threadsPerThreadgroup:one)
+        enc.endEncoding()
+        cb.addCompletedHandler { [weak self,output] command in
+            guard command.status == .completed else { return }
+            let sample = output.contents().advanced(by:offset).load(as:V4.self)
+            if first {
+                let values = output.contents().bindMemory(to:V4.self,capacity:n)
+                var mean = V4.zero, valid = 0
+                var contribution = TemporalVariance()
+                for i in 0..<n {
+                    let v = values[i]
+                    guard v.x>=0, v.y.isFinite, v.z.isFinite, v.w.isFinite else { continue }
+                    mean += v; valid += 1
+                    contribution.add(Double(v.z))
+                }
+                mean /= Float(max(1,valid))
+                let error = sqrt(contribution.variance/Double(max(1,valid)))
+                let line = "T04 hardware diffuse paths \(valid)/\(n) · direct \(mean.x) · first \(mean.y) · second \(mean.z) · total \(mean.w) · second standard error \(error)"
+                DispatchQueue.main.async { game.record(line) }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let bin = Int(elapsed/10)
+                if self.lastBin != bin {
+                    if self.lastBin>=0 {
+                        let phase = self.lastBin<6 ? "stationary" : "moving"
+                        game.record("T04 \(phase) \(self.lastBin*10)s · receiver linear GI before spatial filter · "+self.stats.summary)
+                    }
+                    self.lastBin = bin; self.stats = TemporalVariance()
+                }
+                let luma = simd_dot(sample,V4(0.2126,0.7152,0.0722,0))
+                self.stats.add(sample.w>0 ? Double(luma) : -1)
+            }
+        }
+    }
+}
+#endif
+
 private final class Pipelines {
     let queue: MTLCommandQueue
     let geometry: Geometry
@@ -45,15 +126,21 @@ private final class Pipelines {
     let raster, resolve, post, guides: MTLComputePipelineState
     let rt, photons: MTLComputePipelineState?
     let map: MTLBuffer
+    #if !targetEnvironment(simulator)
+    private(set) var measurement: DiffuseMeasurement?
+    #endif
     private(set) var sampler: MTLSamplerState
     private var sampled: Options
-    init(_ device: MTLDevice, _ o: Options, _ pack: Pack, _ capable: Bool) throws {
+    init(_ device: MTLDevice, _ o: Options, _ pack: Pack, _ capable: Bool,measure: Bool) throws {
         queue = try checked(device.makeCommandQueue())
         layout = AtlasPlan(pack)
         slices = layout.slices(0)
         atlas = try makeAtlas(device,pack,queue,layout)
         geometry = Geometry(device)
         let library = try checked(device.makeDefaultLibrary(),"Missing default.metallib")
+        #if !targetEnvironment(simulator)
+        if capable && measure { measurement = try DiffuseMeasurement(device,library) }
+        #endif
         func render(_ name: String,_ pixel: String?,_ format: MTLPixelFormat) throws -> MTLRenderPipelineState {
             let desc = MTLRenderPipelineDescriptor()
             desc.vertexFunction = try checked(library.makeFunction(name:name),name)
@@ -160,9 +247,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard !preparing else { return }
         guard let device = game.device else { game.fail("Metal unavailable"); return }
         preparing = true
-        let o = game.options, pack = game.pack, hardware = game.features.hardware
+        let o = game.options, pack = game.pack, hardware = game.features.hardware, measure = game.measuringDiffuse
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
-            let result = Result { try Pipelines(device,o,pack,hardware) }
+            let result = Result { try Pipelines(device,o,pack,hardware,measure:measure) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.preparing = false
@@ -537,7 +624,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                     probeStart = now
                     game.record("T15 warmed · starting camera timer")
                 }
-                stateForView.player = CameraProbe.pose(now-(probeStart ?? now))
+                let elapsed = now-(probeStart ?? now)
+                stateForView.player = game.measuringDiffuse ? CameraProbe.diffusePose(elapsed) : CameraProbe.pose(elapsed)
                 eye = stateForView.player.camera(world.read)
             }
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
@@ -546,6 +634,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             let (uniform,camera) = uniforms(stateForView,eye,world,t,o,dt,reset)
             let i = index%2
             try encode(p,t,cb,o,uniform,i,world.lights)
+            #if !targetEnvironment(simulator)
+            if o.rt,let probeStart,let measurement = p.measurement {
+                try measurement.sample(cb,p,t,uniform,world.lights,index:index,elapsed:now-probeStart,game:game)
+            }
+            #endif
             busy += 1
             submit(cb,0)
             #if canImport(MetalFX)

@@ -132,14 +132,22 @@ final class Game: ObservableObject {
         if camera.shouldOrbit(now,enabled:autoCinema,playing:true,safe:world.safeForCinema) { viewScene(.cinema) }
     }
     private(set) var measuring = false
+    private(set) var measuringDiffuse = false
     private var preProbeOptions: Options?
-    func beginProbe() {
+    func beginProbe(diffuse: Bool = false) {
         guard world == nil else { return }
         measuring = true
+        measuringDiffuse = diffuse
         preProbeOptions = options
         options = Options()
         options.debug = true; options.adaptive = false
         options.interpolate = !CommandLine.arguments.contains("--probe-no-fg")
+        if diffuse {
+            start(CameraProbe.diffuseRoom())
+            record("T04 baffled room seed 404 · 60s static and 30s motion loop · 2 diffuse bounces")
+            if !features.hardware { record("T04 blocked · hardware ray tracing unavailable") }
+            return
+        }
         var terrain = Terrain()
         terrain.kind = .observatory; terrain.seed = 1
         start(Save("Camera validation",terrain))
@@ -218,7 +226,7 @@ final class Game: ObservableObject {
         pause()
         if let change { options = change.before; self.change = nil }
         if measuring {
-            measuring = false
+            measuring = false; measuringDiffuse = false
             options = preProbeOptions ?? .profile(.medium)
             preProbeOptions = nil
         }

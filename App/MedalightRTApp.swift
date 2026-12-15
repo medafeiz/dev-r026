@@ -11,6 +11,10 @@ struct MedalightRTApp: App {
             Root(game:game)
                 .preferredColorScheme(.dark)
                 .onAppear {
+                    if CommandLine.arguments.contains("--validation-gi") {
+                        game.beginProbe(diffuse:true)
+                        return
+                    }
                     if CommandLine.arguments.contains("--validation-flight") {
                         game.beginProbe()
                         return
@@ -70,6 +74,17 @@ private struct Root: View {
                     Text("Saving world. Will retry automatically.").font(.caption)
                     Button("Pause menu") { game.pause() }
                 }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+            }
+            else if game.panel == .play && game.measuring {
+                VStack {
+                    HStack {
+                        Button("Pause validation") { game.pause() }.buttonStyle(.borderedProminent)
+                        Spacer()
+                    }
+                    Spacer()
+                    Text(game.stats).font(.caption2.monospaced()).padding(8)
+                        .background(.black.opacity(0.6),in:RoundedRectangle(cornerRadius:10))
+                }.padding(12)
             }
             else if game.panel == .play {
                 switch game.cameraMode {
@@ -263,7 +278,7 @@ private struct Root: View {
                 Button("Resume",systemImage:"play.fill") { game.resume() }
                 Button("Settings",systemImage:"gear") { game.editOptions() }.disabled(game.measuring)
                 Button("Sky",systemImage:"cloud.sun") { game.panel = .sky }.disabled(game.measuring)
-                Button("Save & exit") { game.leaveWorld() }
+                    Button(game.measuring ? "End validation" : "Save & exit") { game.leaveWorld() }
             }
             if FileManager.default.fileExists(atPath:game.logs.path) { ShareLink("Export log",item:game.logs) }
             Text(game.stats).font(.caption2.monospaced()).multilineTextAlignment(.center)

@@ -48,15 +48,29 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
                 constant Frame &f,thread uint &seed,bool primary,bool diffusePath) {
     float3 c=s.color*s.glow;
     uint countLamps=min(4u,uint(f.lamp.x));
-    if(!diffusePath) {
-        for(uint k=0;k<countLamps;k++) {
-            float3 wi=0; float reach=0;
-            float3 power=incidentLamp(atlas.lights[k],s,wo,wi,reach);
-            if(peak(power)>0) {
-                if(f.effects.x>0) power*=shadowRay(scene,s.p,wi,atlas,f,reach);
-                c+=power;
+    // A diffuse vertex samples one emitter by unoccluded contribution.
+    // Weighting by inverse selection probability keeps the sum unbiased
+    // relative to the same projected-area approximation as the primary hit.
+    float total=0, chosen=0, distanceToLight=0;
+    float3 samplePower=0, sampleDirection=0;
+    for(uint k=0;k<countLamps;k++) {
+        float3 wi=0; float reach=0;
+        float3 power=incidentLamp(atlas.lights[k],s,wo,wi,reach);
+        float w=peak(power);
+        if(w<=0) continue;
+        if(diffusePath) {
+            total+=w;
+            if(rnd(seed)*total<w) {
+                chosen=w; samplePower=power; sampleDirection=wi; distanceToLight=reach;
             }
+        } else {
+            if(f.effects.x>0) power*=shadowRay(scene,s.p,wi,atlas,f,reach);
+            c+=power;
         }
+    }
+    if(chosen>0) {
+        if(f.effects.x>0) samplePower*=shadowRay(scene,s.p,sampleDirection,atlas,f,distanceToLight);
+        c+=samplePower*(total/chosen);
     }
     if(f.effects.x==0) {
         return c+brdf(s,wo,f.sun.xyz)*incoming(s.p,f)*visibilityMap(s.p,shadow,f);
@@ -69,12 +83,14 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         if(dot(wi,s.n)>0)
             sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
     }
+    if(peak(sum)<=0) return c;
     return c+incoming(s.p,f)*sum/float(count);
 }
 
-float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
-                constant Frame &f,thread uint &seed,bool separateAlbedo) {
-    float3 throughput=1, sum=0;
+struct DiffusePath { float3 first; float3 total; };
+DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+                         constant Frame &f,thread uint &seed,bool separateAlbedo) {
+    float3 throughput=1, sum=0, first=0;
     // Two actual diffuse segments unless the path escapes or has zero energy.
     for(int bounce=0;bounce<max(2,int(f.gi.x));bounce++) {
         float a=rnd(seed), b=rnd(seed);
@@ -89,20 +105,69 @@ float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
             throughput/=survival;
         }
         Hit h=trace(scene,atlas,s.p,wi,f.gi.w);
-        if(!h.code) { sum+=throughput*skyLight(wi,f,false); break; }
+        if(!h.code) {
+            sum+=throughput*skyAt(s.p,wi,f,false);
+            if(bounce==0) first=sum;
+            break;
+        }
         wo=-wi;
         s=material(h,wo,atlas,f);
-        // Explicit direct samples above already cover these first-segment
-        // emitters. Later bounces and all unlisted lights retain their glow.
-        if(bounce==0 && s.glow>0) {
+        // Every preceding vertex already accounts for these lights via
+        // explicit sampling. Keep emission from all unlisted materials.
+        if(s.glow>0) {
             float3 center=floor(h.p-s.axis*0.002f)+0.5f;
             for(uint j=0;j<min(4u,uint(f.lamp.x));j++) {
                 if(all(center==atlas.lights[j].center.xyz)) s.glow=0;
             }
         }
         sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,true);
+        if(bounce==0) first=sum;
     }
-    return sum*f.limits.x;
+    return {first*f.limits.x,sum*f.limits.x};
+}
+
+float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+                constant Frame &f,thread uint &seed,bool separateAlbedo) {
+    return diffuseTrace(s,wo,scene,atlas,shadow,f,seed,separateAlbedo).total;
+}
+
+// Engineering-only T04 dispatch. Split the same production path at its
+// first diffuse vertex. There is no one-bounce rendering option.
+kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
+                           device float4 *out [[buffer(2)]],constant Emitter *lights [[buffer(3)]],
+                           constant uint *faces [[buffer(4)]],texture2d_array<float> tex [[texture(0)]],
+                           depth2d<float> shadow [[texture(1)]],sampler smp [[sampler(0)]],
+                           uint i [[thread_position_in_grid]]) {
+    Atlas atlas={tex,smp,lights,faces};
+    uint seed=129407u+i*1723u;
+    float3 receiver=float3(2.5,34.5,-4);
+    float3 d=normalize(receiver-f.eye.xyz);
+    Hit hit=trace(scene,atlas,f.eye.xyz,d,12);
+    if(((hit.code>>3u)&255u)!=38u || distance(hit.p,receiver)>0.01f || f.gi.x!=2) {
+        out[i]=-1;
+        return;
+    }
+    Surface s=material(hit,-d,atlas,f);
+    float3 direct=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
+    DiffusePath path=diffuseTrace(s,-d,scene,atlas,shadow,f,seed,false);
+    float3 luma=float3(0.2126,0.7152,0.0722);
+    out[i]=float4(dot(direct,luma),dot(path.first,luma),dot(path.total-path.first,luma),dot(path.total,luma));
+}
+
+kernel void measureReceiver(constant Frame &f [[buffer(0)]],device float4 *out [[buffer(2)]],
+                            texture2d<float,access::read> history [[texture(0)]],
+                            texture2d<float,access::read> guides [[texture(1)]],
+                            texture2d<float,access::read> albedo [[texture(2)]],uint i [[thread_position_in_grid]]) {
+    float3 receiver=float3(2.5,34.5,-4);
+    float4 h=f.clip*float4(receiver,1);
+    float2 uv=project(h);
+    out[i]=-1;
+    if(h.w<=0 || any(uv<0) || any(uv>=1)) return;
+    uint2 pixel=uint2(uv*float2(history.get_width(),history.get_height()));
+    float4 meta=guides.read(pixel);
+    if((uint(meta.x)>>3u)!=38u || abs(meta.w-distance(receiver,f.eye.xyz))>0.08f) return;
+    float4 sampleGI=history.read(pixel);
+    out[i]=float4(sampleGI.rgb*albedo.read(pixel).rgb,sampleGI.w);
 }
 
 float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
