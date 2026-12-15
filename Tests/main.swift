@@ -143,6 +143,24 @@ if CommandLine.arguments.count == 3 {
     precondition(pack.images.count == 2 && pack.extent == 16)
     let bad = try? Pack(data:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2])))
     precondition(bad == nil)
+    let folder = URL(fileURLWithPath:CommandLine.arguments[1]).deletingLastPathComponent()
+    func fixture(_ name: String) throws -> Data { try Data(contentsOf:folder.appendingPathComponent(name+".mcpack")) }
+    let large = try fixture("layered")
+    let normals = try Pack(data:large)
+    let stone = Int(Block.basalt.rawValue)*4
+    precondition(normals.selected=="normalmaps" && normals.layers==["heightmaps","normalmaps"])
+    precondition(normals.images[stone]?.frames==2 && normals.images[stone]?.at(0,0,2)==[220,30,10,255])
+    precondition(normals.images[stone]?.at(0,0,2,frame:1)==[5,210,60,255])
+    precondition(normals.images[stone+1]?.pixels==[32,48,64,255] && normals.report.contains("subsurface"))
+    let heights = try Pack(data:large,layer:"heightmaps")
+    precondition(heights.images[stone]?.width==16 && heights.images[stone+3]?.pixels.first==177)
+    let stored = try Pack(data:fixture("stored"))
+    precondition(stored.images.count==1)
+    for name in ["ratio","crc","link","duplicate","escape"] {
+        let bytes = try fixture(name)
+        precondition((try? Pack(data:bytes)) == nil,name)
+    }
+    print("PASS ZIP 8790 entries, comments, overlays, TGA RLE strip, constants, stored/Deflate and archive rejection")
 }
 var flatConfig = Terrain()
 flatConfig.kind = .flat

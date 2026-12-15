@@ -119,7 +119,9 @@ final class Game: ObservableObject {
         }
         canRestoreGraphics = prefs.data(forKey:"recoveryOptions") != nil
         refresh()
-        if prefs.bool(forKey:"usePack") { importPack(packURL,install:false) }
+        if prefs.bool(forKey:"usePack") {
+            importPack(packURL,install:false,layer:prefs.string(forKey:"subpack"))
+        }
     }
     func storeOptions() { prefs.set(try? JSONEncoder().encode(options),forKey:"options") }
     func restoreGraphics() {
@@ -309,7 +311,8 @@ final class Game: ObservableObject {
             record("Resuming requested settings")
         }
     }
-    func importPack(_ url: URL,install: Bool = true) {
+    func chooseLayer(_ name: String) { importPack(packURL,install:false,layer:name) }
+    func importPack(_ url: URL,install: Bool = true,layer: String? = nil) {
         loading = true
         let local = packURL
         files.async {
@@ -318,19 +321,20 @@ final class Game: ObservableObject {
             do {
                 guard url.pathExtension.lowercased()=="mcpack" else { throw PackError("Choose an .mcpack file.") }
                 let data = try Pack.bytes(url)
-                let decoded = try Pack(data:data)
+                let decoded = try Pack(data:data,layer:layer)
                 if install {
                     try FileManager.default.createDirectory(at:local.deletingLastPathComponent(),withIntermediateDirectories:true)
                     try data.write(to:local,options:.atomic)
                 }
                 DispatchQueue.main.async {
                     self.pack = decoded
+                    self.prefs.set(decoded.selected,forKey:"subpack")
                     self.prefs.set(true,forKey:"usePack"); self.loading = false; self.note(decoded.report)
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.loading = false
-                    if !install { self.original() }
+                    if !install && self.pack.images.isEmpty { self.original() }
                     self.note(error.localizedDescription)
                 }
             }

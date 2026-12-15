@@ -238,8 +238,15 @@ private struct Root: View {
     var packs: some View {
         VStack(spacing:16) {
             Text("Surface library").font(.title.bold())
-            Text(game.pack.report)
-            Text("Local .mcpack · PNG up to 256 × 256 · 24 MiB archive limit").font(.caption)
+            if !game.pack.layers.isEmpty {
+                Picker("Subpack",selection:Binding(get:{game.pack.selected},set:game.chooseLayer)) {
+                    ForEach(game.pack.layers,id:\.self) { name in Text(name).tag(name) }
+                }.pickerStyle(.menu)
+            }
+            ScrollView {
+                Text(game.pack.report).font(.callout).textSelection(.enabled)
+            }.frame(maxHeight:110)
+            Text("Local .mcpack · PNG or TGA tiles up to 256 × 256 · 48 MiB archive limit").font(.caption)
             HStack {
                 Button("Import pack",systemImage:"folder") { picking = true }
                 Button("Restore originals") { game.original() }

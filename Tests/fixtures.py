@@ -20,3 +20,39 @@ with zipfile.ZipFile(folder / "good.mcpack", "w", zipfile.ZIP_DEFLATED) as archi
                      '{"minecraft:texture_set":{"color":"stone","metalness_emissive_roughness":"sample_mer"}}')
 with zipfile.ZipFile(folder / "bad.mcpack", "w") as archive:
     archive.writestr("../textures/blocks/stone.png", png)
+
+# Synthetic resource tree only. Never bundle a third-party resource pack.
+tga = bytearray(18)
+tga[2] = 10
+tga[12:18] = bytes([2, 0, 4, 0, 32, 40])
+tga += bytes([131, 10, 30, 220, 255, 131, 60, 210, 5, 255])
+with zipfile.ZipFile(folder / "layered.mcpack", "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.comment = b"fixture with a ZIP comment"
+    archive.writestr("Root/textures/blocks/stone.png", png)
+    archive.writestr("Root/textures/blocks/maps/motion.tga", tga)
+    archive.writestr("Root/subpacks/Normalmaps/textures/blocks/stone.texture_set.json",
+                     '{"minecraft:texture_set":{"color":"./maps/motion","normal":[127,128,255],'
+                     '"metalness_emissive_roughness":"#203040","metalness_emissive_roughness_subsurface":"unused"}}')
+    archive.writestr("Root/subpacks/Heightmaps/textures/blocks/stone.texture_set.json",
+                     '{"minecraft:texture_set":{"color":"stone","heightmap":177}}')
+    for i in range(8790 - len(archive.filelist)):
+        archive.writestr(f"Root/unused/{i}.txt", b"ignored", zipfile.ZIP_STORED)
+with zipfile.ZipFile(folder / "stored.mcpack", "w") as archive:
+    archive.writestr("textures/blocks/stone.png", png)
+corrupt = bytearray((folder / "stored.mcpack").read_bytes())
+corrupt[corrupt.index(png) + 12] ^= 1
+(folder / "crc.mcpack").write_bytes(corrupt)
+with zipfile.ZipFile(folder / "ratio.mcpack", "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("textures/blocks/stone.png", b"x" * 1048576)
+with zipfile.ZipFile(folder / "link.mcpack", "w") as archive:
+    info = zipfile.ZipInfo("textures/blocks/stone.png")
+    info.create_system = 3
+    info.external_attr = 0o120777 << 16
+    archive.writestr(info, png)
+with zipfile.ZipFile(folder / "duplicate.mcpack", "w") as archive:
+    for name in ["Stone.png", "stone.png"]:
+        archive.writestr("textures/blocks/" + name, png)
+with zipfile.ZipFile(folder / "escape.mcpack", "w") as archive:
+    archive.writestr("textures/blocks/stone.texture_set.json",
+                     '{"minecraft:texture_set":{"color":"../../outside"}}')
+    archive.writestr("textures/blocks/dirt.png", png)

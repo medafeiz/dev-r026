@@ -1,6 +1,5 @@
 import Foundation
 import ImageIO
-import Compression
 
 struct PackError: LocalizedError {
     let errorDescription: String?
@@ -10,127 +9,205 @@ struct PackError: LocalizedError {
 struct TileImage {
     let width: Int
     let pixels: [UInt8]
-    init(_ data: Data) throws {
+    var frames: Int { pixels.count/(width*width*4) }
+    init(constant: [UInt8]) {
+        width = 1
+        pixels = constant
+    }
+    private static func validate(_ w: Int,_ h: Int) throws {
+        guard w>0, h>0, min(w,h)<=256, max(w,h)<=8192,
+              max(w,h)%min(w,h)==0, max(w,h)/min(w,h)<=128, w*h<=2_097_152 else {
+            throw PackError("Expected a square tile up to 256 px or an aligned strip up to 128 frames and 2 megapixels.")
+        }
+    }
+    init(_ data: Data,tga: Bool = false,dataMap: Bool = false) throws {
+        if tga {
+            let decoded = try Self.targa(data)
+            width = decoded.0
+            pixels = decoded.1
+            return
+        }
         guard data.starts(with:[137,80,78,71,13,10,26,10]),
               let src = CGImageSourceCreateWithData(data as CFData,nil),
-              CGImageSourceGetCount(src) == 1,
+              CGImageSourceGetCount(src)==1,
               let props = CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int,
-              w == h, (1...256).contains(w),
-              let image = CGImageSourceCreateImageAtIndex(src,0,nil), image.width == w, image.height == w
-        else { throw PackError("Expected a square PNG up to 256 pixels.") }
-        width = w
-        var bytes = [UInt8](repeating:0,count:w*w*4)
+              let h = props[kCGImagePropertyPixelHeight] as? Int else { throw PackError("Invalid PNG metadata.") }
+        try Self.validate(w,h)
+        guard let image = CGImageSourceCreateImageAtIndex(src,0,nil), image.width==w, image.height==h else {
+            throw PackError("Invalid PNG data.")
+        }
+        let space = dataMap ? CGColorSpaceCreateDeviceRGB() : CGColorSpace(name:CGColorSpace.sRGB)!
+        var bytes = [UInt8](repeating:0,count:w*h*4)
         let ok = bytes.withUnsafeMutableBytes { ptr -> Bool in
-            guard let ctx = CGContext(data:ptr.baseAddress,width:w,height:w,bitsPerComponent:8,bytesPerRow:w*4,
-                space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
-            ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:w))
+            guard let ctx = CGContext(data:ptr.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                space:space,bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
             return true
         }
-        guard ok else { throw PackError("Image decode failed.") }
+        guard ok else { throw PackError("PNG decode failed.") }
         for i in stride(from:0,to:bytes.count,by:4) where bytes[i+3] > 0 && bytes[i+3] < 255 {
             for j in 0..<3 { bytes[i+j] = UInt8(clamping:Int(bytes[i+j])*255/Int(bytes[i+3])) }
         }
-        pixels = bytes
+        width = min(w,h)
+        pixels = Self.stack(bytes,w,h)
     }
-    func at(_ x: Int,_ y: Int,_ extent: Int) -> [UInt8] {
-        let i = (y*width/extent*width+x*width/extent)*4
+    private static func stack(_ rgba: [UInt8],_ w: Int,_ h: Int) -> [UInt8] {
+        guard w>h else { return rgba }
+        var result = [UInt8]()
+        result.reserveCapacity(rgba.count)
+        for frame in 0..<(w/h) {
+            for row in 0..<h {
+                let i = (row*w+frame*h)*4
+                result.append(contentsOf:rgba[i..<i+h*4])
+            }
+        }
+        return result
+    }
+    private static func targa(_ data: Data) throws -> (Int,[UInt8]) {
+        let b = Array(data)
+        let bad = PackError("Expected a valid raw or RLE TGA in 8-bit gray, 24-bit BGR or 32-bit BGRA.")
+        guard b.count>=18, b[1]==0, b[17]&0xc0==0 else { throw bad }
+        let type = b[2], size = Int(b[16])/8
+        guard ([2,10].contains(type) && [24,32].contains(b[16])) ||
+              ([3,11].contains(type) && b[16]==8) else { throw bad }
+        let w = Int(b[12])+Int(b[13])*256, h = Int(b[14])+Int(b[15])*256
+        try validate(w,h)
+        var rgba = [UInt8](repeating:255,count:w*h*4)
+        var cursor = 18+Int(b[0]), index = 0
+        while index<w*h {
+            var count = 1, repeated = false
+            if type>8 {
+                guard cursor<b.count else { throw bad }
+                count = Int(b[cursor]&127)+1
+                repeated = b[cursor]&128 != 0
+                cursor += 1
+            }
+            let length = (repeated ? 1 : count)*size
+            guard cursor+length<=b.count, index+count<=w*h else { throw bad }
+            for j in 0..<count {
+                let src = cursor+(repeated ? 0 : j*size)
+                let x = b[17]&16==0 ? index%w : w-1-index%w
+                let y = b[17]&32 != 0 ? index/w : h-1-index/w
+                let dst = 4*(y*w+x)
+                for c in 0...2 { rgba[dst+c] = b[src+(size==1 ? 0 : 2-c)] }
+                if size==4 { rgba[dst+3] = b[src+3] }
+                index += 1
+            }
+            cursor += length
+        }
+        return (min(w,h),stack(rgba,w,h))
+    }
+    func at(_ x: Int,_ y: Int,_ extent: Int,frame: Int = 0) -> [UInt8] {
+        let i = ((frame%frames)*width*width+y*width/extent*width+x*width/extent)*4
         return Array(pixels[i..<(i+4)])
     }
 }
 
-// In-memory ZIP subset. Never extract archive-controlled paths to the filesystem.
 struct Pack {
     private(set) var images: [Int:TileImage] = [:]
+    private(set) var layers: [String] = []
+    private(set) var selected = ""
     private(set) var report = "Original 16 × 16 materials"
     var extent: Int { max(16,images.values.map(\.width).max() ?? 0) }
     init() {}
     static func bytes(_ url: URL) throws -> Data {
-        guard let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= 24*1024*1024
-        else { throw PackError("Archive exceeds 24 MiB.") }
+        guard let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= PackArchive.maxArchive
+        else { throw PackError("Archive exceeds 48 MiB.") }
         return try Data(contentsOf:url,options:.mappedIfSafe)
     }
-    init(data: Data) throws {
-        let files = try Self.unpack(data)
-        var loaded = 0
-        for b in Block.allCases where b != .air {
-            let key = b.packKey, k = Int(b.rawValue)*4
-            var refs = ["color":key]
-            if let json = files[key+".texture_set.json"] {
-                guard json.count <= 65536,
-                      let root = try JSONSerialization.jsonObject(with:json) as? [String:Any],
-                      let obj = root["minecraft:texture_set"] as? [String:Any]
-                else { throw PackError("Malformed texture set for "+key) }
-                for (name,v) in obj {
-                    guard ["color","normal","heightmap","metalness_emissive_roughness"].contains(name),
-                          let ref = v as? String, !ref.contains("/"), !ref.contains(".."), !ref.contains("\\") else {
-                        throw PackError("Unsupported layer or nonlocal reference in "+key)
-                    }
-                    refs[name] = ref.lowercased()
-                }
+    private static func uniform(_ value: Any,_ layer: Int) -> TileImage? {
+        var bytes: [UInt8] = []
+        if let hex = value as? String,hex.hasPrefix("#"), [7,9].contains(hex.count),
+           let number = UInt32(hex.dropFirst(),radix:16) {
+            for bit in stride(from:hex.count==9 ? 24 : 16,through:0,by:-8) {
+                bytes.append(UInt8(truncatingIfNeeded:number>>bit))
             }
-            for (offset,layer) in ["color","metalness_emissive_roughness","normal","heightmap"].enumerated() {
-                guard let ref = refs[layer] else { continue }
-                if let png = files[ref+".png"] { images[k+offset] = try TileImage(png); loaded += 1 }
-                else if files[key+".texture_set.json"] != nil { throw PackError("Missing PNG for "+ref) }
-            }
+        } else if let array = value as? [NSNumber], (3...4).contains(array.count),
+                  array.allSatisfy({ (0...255).contains($0.doubleValue) }) {
+            bytes = array.map { UInt8($0.doubleValue.rounded()) }
+        } else if layer==3,let height = value as? NSNumber,(0...255).contains(height.doubleValue) {
+            bytes = [height.uint8Value,0,0]
         }
-        guard loaded > 0 else { throw PackError("No supported block PNGs in textures/blocks.") }
-        report = "\(loaded) layers loaded. Only mapped block PNGs and texture sets are used. Other files, entities, animation and scripts are ignored."
+        if bytes.count==3 { bytes.append(255) }
+        return bytes.count==4 ? TileImage(constant:bytes) : nil
     }
-    static func unpack(_ data: Data) throws -> [String:Data] {
-        let bad = PackError("Invalid or unsupported ZIP. Use a single, unencrypted, stored or Deflate archive.")
-        guard data.count >= 22 && data.count <= 24*1024*1024 else { throw bad }
-        let bytes = Array(data)
-        func word(_ i: Int) -> Int { Int(bytes[i]) | (Int(bytes[i+1])<<8) }
-        func long(_ i: Int) -> Int { word(i) | (word(i+2)<<16) }
-        let end = bytes.count-22
-        guard long(end)==0x06054b50, long(end+4)==0, word(end+20)==0, word(end+8)==word(end+10),
-              word(end+10)<=4096, long(end+16)+long(end+12)==end else { throw bad }
-        let boundary = long(end+16)
-        var cursor = boundary, total = 0
-        var used = Set<String>(), files: [String:Data] = [:]
-        for _ in 0..<word(end+10) {
-            guard cursor+46<=end, long(cursor)==0x02014b50, word(cursor+8)&1==0 else { throw bad }
-            let method = word(cursor+10), size = long(cursor+24), packed = long(cursor+20)
-            let n = word(cursor+28), pos = long(cursor+42), crc = long(cursor+16)
-            total += size
-            guard [0,8].contains(method), n>0, n<=512, cursor+46+n<=end, pos+30+n<=boundary,
-                  size<=2*1024*1024, total<=40*1024*1024, size<=max(65536,packed*150),
-                  long(pos)==0x04034b50, word(pos+8)==method, word(pos+6)&1==0, word(pos+26)==n,
-                  bytes[(cursor+46)..<(cursor+46+n)].elementsEqual(bytes[(pos+30)..<(pos+30+n)]),
-                  let raw = String(bytes:bytes[(pos+30)..<(pos+30+n)],encoding:.utf8) else { throw bad }
-            let path = raw.lowercased()
-            guard !path.hasPrefix("/"), !path.contains("\\"), !path.contains(":"),
-                  !path.contains(".."), !path.contains("\0"), used.insert(path).inserted else { throw bad }
-            let start = pos+30+n+word(pos+28)
-            guard start+packed<=boundary else { throw bad }
-            cursor += 46+n+word(cursor+30)+word(cursor+32)
-            let parts = path.split(separator:"/")
-            guard parts.count>=3, parts[parts.count-3]=="textures", parts[parts.count-2]=="blocks",
-                  let last = parts.last, last.hasSuffix(".png") || last.hasSuffix(".texture_set.json") else { continue }
-            guard size>0, packed>0, files[String(last)]==nil else { throw bad }
-            var output = [UInt8](repeating:0,count:size+1)
-            if method==0 {
-                guard size==packed else { throw bad }
-                output = Array(bytes[start..<(start+size)])
-            } else {
-                let decoded = bytes.withUnsafeBufferPointer { ptr in
-                    compression_decode_buffer(&output,size+1,ptr.baseAddress!.advanced(by:start),packed,nil,COMPRESSION_ZLIB)
-                }
-                guard decoded==size else { throw bad }
-                output.removeLast()
-            }
-            var check = UInt32.max
-            for v in output {
-                check ^= UInt32(v)
-                for _ in 0..<8 { check = (check>>1) ^ (check&1==1 ? 0xedb88320 : 0) }
-            }
-            guard Int(~check)==crc else { throw bad }
-            files[String(last)] = Data(output)
+    static func reference(_ ref: String,from folder: String) throws -> String {
+        let path = ref.lowercased()
+        guard !path.hasPrefix("/"), !path.contains("\\"), !path.contains(":"), !path.contains("\0"), path.count<=512 else {
+            throw PackError("Unsafe texture reference.")
         }
-        guard cursor==end else { throw bad }
-        return files
+        var parts = path.hasPrefix("textures/") ? [String]() : folder.split(separator:"/").map(String.init)
+        for part in path.split(separator:"/") {
+            if part=="." { continue }
+            if part==".." {
+                guard parts.count>1 else { throw PackError("Texture reference escapes its resource folder.") }
+                parts.removeLast()
+            } else { parts.append(String(part)) }
+        }
+        guard parts.first=="textures",parts.count>1 else { throw PackError("Invalid texture path.") }
+        return parts.joined(separator:"/")
+    }
+    init(data: Data,layer: String? = nil) throws {
+        let archive = try PackArchive(data,layer:layer)
+        layers = archive.layers
+        selected = archive.selected
+        var issues = Set<String>(), recognized = [String]()
+        var total = 0
+        let channels = ["color","metalness_emissive_roughness","normal","heightmap"]
+        for block in Block.allCases where block != .air {
+            let key = block.packKey, id = Int(block.rawValue)
+            let base = "textures/blocks/"+key
+            var refs: [String:Any] = ["color":key]
+            var explicit = false
+            if let json = try archive.read(base+".texture_set.json") {
+                guard let root = try? JSONSerialization.jsonObject(with:json,options:.json5Allowed) as? [String:Any],
+                      let obj = root["minecraft:texture_set"] as? [String:Any] else {
+                    issues.insert("Malformed set "+key)
+                    continue
+                }
+                explicit = true
+                for (name,value) in obj {
+                    if channels.contains(name) { refs[name] = value }
+                    else { issues.insert("Unsupported channel "+name) }
+                }
+            }
+            var found = false
+            for (offset,channel) in channels.enumerated() {
+                guard let ref = refs[channel] else { continue }
+                let image: TileImage
+                if let constant = Self.uniform(ref,offset) { image = constant }
+                else if let name = ref as? String {
+                    let resolved = try Self.reference(name,from:"textures/blocks")
+                    let candidates = resolved.hasSuffix(".png") || resolved.hasSuffix(".tga") ?
+                        [resolved] : [resolved+".png",resolved+".tga"]
+                    var decoded: TileImage?
+                    for path in candidates {
+                        guard let file = try archive.read(path) else { continue }
+                        do { decoded = try TileImage(file,tga:path.hasSuffix(".tga"),dataMap:offset != 0) }
+                        catch { issues.insert(path+" "+error.localizedDescription) }
+                        if decoded != nil { break }
+                    }
+                    guard let decoded else {
+                        if explicit { issues.insert("Missing "+key+" "+channel) }
+                        continue
+                    }
+                    image = decoded
+                } else {
+                    issues.insert("Unsupported value "+key+" "+channel)
+                    continue
+                }
+                total += image.pixels.count
+                guard total<=48*1024*1024 else { throw PackError("Mapped textures exceed 48 MiB decoded. Choose a smaller pack.") }
+                images[id*4+offset] = image
+                if image.frames>1 { issues.insert("Strip first frame only") }
+                found = true
+            }
+            if found { recognized.append(key) }
+        }
+        guard !recognized.isEmpty else { throw PackError("No supported block layers. "+issues.sorted().prefix(3).joined(separator:" · ")) }
+        report = "\(recognized.count) materials · \(images.count) layers · \(archive.fileCount-archive.used) unused files. Scripts ignored.\n"
+            + recognized.joined(separator:", ")
+        if !issues.isEmpty { report += "\n"+issues.sorted().prefix(10).joined(separator:" · ") }
     }
 }
