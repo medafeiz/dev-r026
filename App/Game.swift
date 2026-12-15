@@ -182,6 +182,8 @@ final class Game: ObservableObject {
     private var packURL: URL { URL.applicationSupportDirectory.appendingPathComponent("User.mcpack") }
     private let prefs = UserDefaults.standard
     @Published private(set) var saving = false
+    @Published private(set) var saveWarning = ""
+    private var closingSession: UUID?
     private var pendingSave: Save?
     private var saveTask: UIBackgroundTaskIdentifier = .invalid
 
@@ -242,6 +244,13 @@ final class Game: ObservableObject {
         note("Could not apply graphics changes. Previous settings restored. "+reason)
     }
     func leaveWorld() {
+        guard world != nil,closingSession == nil else { return }
+        // Keep the paused world alive until the final queued snapshot is
+        // durable. A failed write must leave the same session available.
+        if !measuring {
+            closingSession = session
+            loading = true
+        }
         pause()
         if let change { options = change.before; self.change = nil }
         if measuring {
@@ -250,8 +259,8 @@ final class Game: ObservableObject {
             measuring = false; measuringDiffuse = false
             options = preProbeOptions ?? .profile(.medium)
             preProbeOptions = nil
+            world = nil; panel = .worlds; refresh()
         }
-        world = nil; panel = .worlds; refresh()
     }
     func note(_ text: String) {
         status = text
@@ -335,7 +344,8 @@ final class Game: ObservableObject {
         }
     }
     func start(_ save: Save) {
-        status = ""; warning = ""; stats = ""
+        guard closingSession == nil else { return }
+        status = ""; warning = ""; stats = ""; saveWarning = ""
         suspension = nil
         let map = World(save)
         map.stepped = { [weak self] in self?.audio.play($0,foot:true) }
@@ -359,12 +369,24 @@ final class Game: ObservableObject {
             do { try self.archive.write(snapshot); failure = nil }
             catch { failure = error.localizedDescription }
             DispatchQueue.main.async {
-                if let failure { self.note("Save failed. "+failure) }
                 if let next = self.pendingSave {
+                    if let failure { self.record("Earlier snapshot failed. "+failure) }
                     self.pendingSave = nil; self.write(next)
                 } else {
                     self.saving = false; self.endTask()
-                    if self.panel == .worlds { self.refresh() }
+                    let closing = self.closingSession == self.session
+                    if closing { self.closingSession = nil; self.loading = false }
+                    guard snapshot.id == self.world?.save.id else { return }
+                    if let failure {
+                        self.saveWarning = "Save failed. "+failure
+                        if closing { self.panel = .pause }
+                        self.note(self.saveWarning+" Keep this world open and retry Save & exit.")
+                    } else {
+                        if !self.saveWarning.isEmpty { self.status = ""; self.saveWarning = "" }
+                        if closing {
+                            self.world = nil; self.panel = .worlds; self.refresh()
+                        }
+                    }
                 }
             }
         }
@@ -373,7 +395,7 @@ final class Game: ObservableObject {
         if saveTask != .invalid { UIApplication.shared.endBackgroundTask(saveTask); saveTask = .invalid }
     }
     func resume() {
-        guard suspension == nil else { return }
+        guard suspension == nil,closingSession == nil else { return }
         if measuring { record("Validation active") }
         camera.lastInput = CACurrentMediaTime()
         cut += 1; pad = Controls(); clearKeys(); panel = .play

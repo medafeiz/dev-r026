@@ -305,6 +305,16 @@ let preserved = archive.folder.appendingPathComponent("Recovery/\(legacyWorld.id
 precondition(archive.read(preserved)?.version == 1)
 let clone = try archive.copyWorld(upgraded)
 precondition(clone != upgraded.id)
+let preservedClone = try Data(contentsOf:archive.path(clone))
+let unwritable = Archive(folder:archive.path(clone))
+do {
+    try unwritable.write(upgraded)
+    preconditionFailure("A regular file cannot be used as an archive directory")
+} catch {
+    let after = try Data(contentsOf:archive.path(clone))
+    precondition(after==preservedClone && archive.load(clone)?.id == clone)
+}
+print("PASS T10 unwritable destination preserves existing world")
 try archive.rename(clone,to:"  Second  ")
 precondition(archive.load(clone)?.name == "Second")
 let retired = try archive.retire(clone)

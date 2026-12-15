@@ -11,6 +11,7 @@ final class SimulatorCheck {
     private var time: Float = 0
     private var beforeFailure: Options?
     private var restored = false
+    private var exitAttempted = false, exitRecovered = false
     private(set) var injectFailure = false
     private let token = CommandLine.arguments.last ?? ""
     func rolledBack(_ game: Game,_ height: Int?) {
@@ -78,6 +79,34 @@ final class SimulatorCheck {
             pass += 1
         default:
             if w.save.player.target(w.read) != nil {
+                if !exitAttempted {
+                    guard !game.saving else { return }
+                    exitAttempted = true
+                    // Request an invalid version in the synthetic world's
+                    // exit snapshot only. The real archive must reject it.
+                    let version = w.save.version
+                    w.save.version = Save.currentVersion+1
+                    game.leaveWorld()
+                    w.save.version = version
+                    Task { @MainActor in
+                        for _ in 0..<300 where game.saving { try? await Task.sleep(nanoseconds:50_000_000) }
+                        guard !game.saving,!game.loading,game.world === w,game.panel == .pause,
+                              !game.saveWarning.isEmpty,game.archive.load(w.save.id)?.version == version else {
+                            game.record("T10 failed to retain world after rejected write"); return
+                        }
+                        game.saveWorld()
+                        for _ in 0..<300 where game.saving { try? await Task.sleep(nanoseconds:50_000_000) }
+                        guard !game.saving,game.saveWarning.isEmpty,
+                              game.archive.load(w.save.id)?.player.pitch == w.save.player.pitch else {
+                            game.record("T10 retry did not persist the current snapshot"); return
+                        }
+                        game.record("T10 failed exit retained world and retry saved latest snapshot "+self.token)
+                        self.exitRecovered = true
+                        game.resume()
+                    }
+                    return
+                }
+                guard exitRecovered else { return }
                 game.record("T13 photo and orbit restored player "+token)
                 pass = 6
             }

@@ -57,6 +57,7 @@ cat simulator.log
 grep -Fq "$marker" simulator.log
 grep -Fq "T03 injected failure restored settings, targets and next frame $probe" simulator.log
 grep -Fq "$camera" simulator.log
+grep -Fq "T10 failed exit retained world and retry saved latest snapshot $probe" simulator.log
 grep -Fq 'Raster' simulator.log
 grep -Fq 'T11 Metal sample budgets passed' simulator.log
 grep -Fq 'T04 Metal sample positions and depth rejection passed' simulator.log

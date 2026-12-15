@@ -783,6 +783,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     "Active \(o.distance) chunks · GI \(o.gi ? o.bounces : 0)b \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)\n" +
                     "FG requested \(game.options.interpolate) · active \(t.generated != nil) · render cap \(cap)"
                 var notices: [String] = []
+                if !game.saveWarning.isEmpty { notices.append(game.saveWarning) }
                 if o.rt != game.options.rt { notices.append("RT inactive") }
                 if !game.features.hardware && game.options.rt { notices.append("Needs Apple9 ray tracing") }
                 if plan.limitedByHeat { notices.append("Thermal pacing · \(cap) FPS") }
