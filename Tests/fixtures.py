@@ -30,6 +30,10 @@ with zipfile.ZipFile(folder / "layered.mcpack", "w", zipfile.ZIP_DEFLATED) as ar
     archive.comment = b"fixture with a ZIP comment"
     archive.writestr("Root/textures/blocks/stone.png", png)
     archive.writestr("Root/textures/blocks/maps/motion.tga", tga)
+    archive.writestr("Root/textures/terrain_texture.json",
+                     '{"texture_data":{"grass_side":{"textures":"textures/blocks/maps/fringe"}}}')
+    archive.writestr("Root/textures/blocks/maps/fringe.png", png)
+    archive.writestr("Root/textures/blocks/log_oak_top.png", png)
     archive.writestr("Root/subpacks/Normalmaps/textures/blocks/stone.texture_set.json",
                      '{"minecraft:texture_set":{"color":"./maps/motion","normal":[127,128,255],'
                      '"metalness_emissive_roughness":"#203040","metalness_emissive_roughness_subsurface":"unused"}}')

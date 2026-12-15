@@ -26,6 +26,7 @@ struct Atlas {
     texture2d_array<float> tex;
     sampler smp;
     constant Emitter *lights;
+    constant uint *faces;
 };
 static inline float coneFactor(Emitter e,float3 direction) {
     if(e.direction.w<0) return 1;
@@ -54,16 +55,16 @@ static inline float3 normalFor(uint code) {
     n[(code&7u)/2u]=(code&1u) ? -1.f : 1.f;
     return n;
 }
-// Face (3 bits), material (8), outside medium (8), dynamic object (bit 19).
+// Face (3 bits), material (8), outside medium (8), dynamic flag (19), biome (20...21).
 static inline bool clearBlock(uint m) { return (m>=10 && m<=12) || (m>=20 && m<=35); }
 static inline float2 surfaceUV(float3 p,float3 axis) {
     return float2(abs(axis.x)>0 ? p.z : p.x,abs(axis.y)>0 ? p.z : -p.y);
 }
-static inline bool covered(uint code,float3 p,texture2d_array<float> tex) {
+static inline bool covered(uint code,float3 p,texture2d_array<float> tex,constant uint *faces) {
     uint id=(code>>3u)&255u;
     if(id<7 || id>9) return true;
     constexpr sampler mask(coord::normalized,address::repeat,filter::nearest);
-    return tex.sample(mask,surfaceUV(p,normalFor(code)),id*3,level(0)).a>=0.5;
+    return tex.sample(mask,surfaceUV(p,normalFor(code)),faces[id*6+(code&7u)],level(0)).a>=0.5;
 }
 static inline float3 decodeSRGB(float3 c) {
     return select(c/12.92f,powr((c+0.055f)/1.055f,float3(2.4f)),c>0.04045f);
@@ -88,6 +89,7 @@ static inline float3 haze(float3 color,uint m,float d) {
 }
 static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f) {
     uint id=(h.code>>3u)&255u;
+    uint slice=atlas.faces[id*6+(h.code&7u)];
     float3 axis=normalFor(h.code);
     float3 n=dot(axis,outgoing)>0 ? axis : -axis;
     float3 u=abs(axis.x)>0 ? float3(0,0,1) : float3(1,0,0);
@@ -97,13 +99,22 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
     float2 gradX=float2(invSize/max(0.15f,abs(dot(n,outgoing))),0);
     float2 gradY=float2(0,invSize);
     if (f.previous.w>0.5) {
-        float relief=atlas.tex.sample(atlas.smp,uv,id*3+2,level(0)).a-0.5;
+        float relief=atlas.tex.sample(atlas.smp,uv,slice+2,level(0)).a-0.5;
         uv+=relief*0.045*float2(dot(outgoing,u),dot(outgoing,v))/max(0.24f,abs(dot(n,outgoing)));
     }
-    float4 base=atlas.tex.sample(atlas.smp,uv,id*3,gradient2d(gradX,gradY));
-    float3 mer=atlas.tex.sample(atlas.smp,uv,id*3+1,gradient2d(gradX,gradY)).rgb;
+    float4 base=atlas.tex.sample(atlas.smp,uv,slice,gradient2d(gradX,gradY));
+    float3 mer=atlas.tex.sample(atlas.smp,uv,slice+1,gradient2d(gradX,gradY)).rgb;
+    if((id==1 && (h.code&7u)!=3) || id==7 || id==8) {
+        uint biome=(h.code>>20u)&3u;
+        float3 foliage=biome==1 ? float3(1.02,0.96,0.58) : biome==2 ? float3(0.60,0.93,0.79) :
+                       biome==3 ? float3(0.49,1.09,0.55) : float3(0.72,1.08,0.50);
+        // Only neutral foliage texels accept a biome tint. Colored dirt on
+        // grass sides, already painted blades, wood and flowers keep their RGB.
+        float chroma=peak(base.rgb)-min(base.r,min(base.g,base.b));
+        base.rgb*=mix(foliage,float3(1),smoothstep(0.025f,0.11f,chroma));
+    }
     if (f.eye.w>0) {
-        float2 xy=atlas.tex.sample(atlas.smp,uv,id*3+2,gradient2d(gradX,gradY)).rg*2-1;
+        float2 xy=atlas.tex.sample(atlas.smp,uv,slice+2,gradient2d(gradX,gradY)).rg*2-1;
         n=normalize(n+u*xy.x-v*xy.y);
     }
     if (id==10 && abs(axis.y)>0.5) {

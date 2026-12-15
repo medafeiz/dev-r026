@@ -4,15 +4,16 @@ vertex Varying surfaceVertex(uint i [[vertex_id]],device const float4 *v [[buffe
                             constant float4x4 &matrix [[buffer(1)]]) {
     return {matrix*float4(v[i].xyz,1),v[i].w,v[i].xyz};
 }
-fragment float surfaceCode(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]]) {
-    if(!covered(uint(v.code),v.world,tex)) discard_fragment();
+fragment float surfaceCode(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]]) {
+    if(!covered(uint(v.code),v.world,tex,faces)) discard_fragment();
     return v.code;
 }
-fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]]) {
-    if(!covered(uint(v.code),v.world,tex)) discard_fragment();
+fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]]) {
+    if(!covered(uint(v.code),v.world,tex,faces)) discard_fragment();
 }
 
 kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights [[buffer(3)]],texture2d_array<float> tex [[texture(0)]],
+                       constant uint *faces [[buffer(4)]],
                        depth2d<float> depth [[texture(1)]],texture2d<float,access::read> codes [[texture(2)]],
                        depth2d<float> shadow [[texture(3)]],texture2d<float,access::write> raw [[texture(4)]],
                        sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
@@ -22,7 +23,7 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
     Hit h={p,uint(codes.read(tid).r),length(p-f.eye.xyz)};
     float3 c=skyLight(d,f,true);
     if(h.code) {
-        Atlas atlas={tex,smp,lights};
+        Atlas atlas={tex,smp,lights,faces};
         Surface s=material(h,-d,atlas,f);
         c=brdf(s,-d,f.sun.xyz)*sunlight(f)*visibilityMap(p,shadow,f)+s.color*s.glow;
         c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
@@ -79,7 +80,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float2 velocity=(last-uv)*size+f.jitter.zw-f.jitter.xy;
     motion.write(float4(clamp(velocity,-8192.f,8192.f),0,0),tid);
     float dist=length(p-f.eye.xyz);
-    float2 key=float2(code&255u,code>>8u);
+    float2 key=float2(code&2047u,code>>11u);
 
     // Direct, transmission, sky and glossy radiance stay on the current frame.
     float3 reflected=gatherSparse(spec,codes,depth,tid,code,z,f.spec).rgb;
@@ -88,7 +89,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float y=luminanceGI(g.rgb);
     float moment=y*y;
     bool changed=f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w;
-    if(f.gi.x>0 && code>0 && code<524288 && !changed && f.params.z==0 && prev.w>0.001 &&
+    if(f.gi.x>0 && code>0 && (code&524288u)==0 && !changed && f.params.z==0 && prev.w>0.001 &&
        all(last>0) && all(last<1) && !clearBlock((code>>3u)&255u)) {
         float2 pixel=last*size-0.5;
         int2 corner=int2(floor(pixel));

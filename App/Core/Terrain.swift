@@ -156,6 +156,10 @@ struct Terrain: Codable, Equatable {
                     trees.append(Cell(x,Int32(top),z))
                 }
                 guard result.covers(x,z) else { continue }
+                if kind == .islands {
+                    let climate = noise(x,z,scale,1)
+                    result.setBiome(x,z,climate<0.24 ? 1 : climate>0.65 ? 2 : climate>0.5 ? 3 : 0)
+                }
                 let cave = noise(x,z,17,8), chamber = noise(x,z,11,9)
                 let center = Int(cave * 34) + 9
                 let radius = Int(chamber * 10) - 4
@@ -197,6 +201,14 @@ struct Chunk {
     // One-cell apron keeps surface decisions independent of streaming order.
     private var cells = [UInt8](repeating: 0, count: 18*18*256)
     private var ceiling: Int32 = 0
+    private var biomes = [UInt8](repeating:0,count:18*18)
+    mutating func setBiome(_ x: Int32,_ z: Int32,_ value: UInt8) {
+        biomes[Int((x-minX)*18+z-minZ)] = value
+    }
+    private func tint(_ p: Cell,_ b: Block) -> Int {
+        guard b == .turf || b == .grass || b == .leaves else { return 0 }
+        return Int(biomes[Int((p.x-minX)*18+p.z-minZ)]) << 20
+    }
     private var water: [Cell:UInt8] = [:]
     private(set) var emitters = Set<Cell>()
     mutating func setWater(_ p: Cell,_ level: UInt8?) {
@@ -289,7 +301,7 @@ struct Chunk {
                                 var du = V3.zero
                                 du[u] = 1
                                 let dv = V3(0,1,0)
-                                let code = Float(Int(b.rawValue)*8+face)
+                                let code = Float(Int(b.rawValue)*8+face+tint(p,b))
                                 let q = V4(a,code), r = V4(a+du,code), s = V4(a+du+dv,code), t = V4(a+dv,code)
                                 vertices.append(contentsOf:[q,r,s,q,s,t])
                             }
@@ -304,13 +316,14 @@ struct Chunk {
                         var a = V3(p)
                         if sign > 0 { a[axis] += 1 }
                         let start = p[u]
+                        let biome = tint(p,b)
                         p[u] += 1
-                        while p[u] < origin[u]+16 && self[p] == b && self[p &+ normal] == other {
+                        while p[u] < origin[u]+16 && self[p] == b && self[p &+ normal] == other && tint(p,b)==biome {
                             p[u] += 1
                         }
                         var du = V3.zero, dv = V3.zero
                         du[u] = Float(p[u]-start); dv[v] = 1
-                        let code = Float(Int(b.rawValue)*8 + face + (other.medium ? Int(other.rawValue)*2048 : 0))
+                        let code = Float(Int(b.rawValue)*8 + face + (other.medium ? Int(other.rawValue)*2048 : 0) + biome)
                         let column = Int(start-origin[u]), last = spans[column]
                         if last >= 0 && vertices[last].w == code &&
                             vertices[last+2][v] == a[v] && vertices[last+2][u] == Float(p[u]) {

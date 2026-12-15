@@ -19,7 +19,7 @@ Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
         if(hit.type==intersection_type::none) break;
         uint code=uint(*(const device float*)hit.primitive_data);
         float3 point=p+d*hit.distance;
-        if(covered(code,point,atlas.tex)) return {point,code,hit.distance};
+        if(covered(code,point,atlas.tex,atlas.faces)) return {point,code,hit.distance};
         r.min_distance=hit.distance+0.0005f;
     }
     return {p+d*reach,0,reach};
@@ -143,11 +143,12 @@ uint photonIndex(float3 p,constant Frame &f) {
     return any(q<0)||any(q>=512) ? 262144u : uint(q.y*512+q.x);
 }
 kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
+                    constant uint *faces [[buffer(4)]],
                     constant Emitter *lights [[buffer(3)]],
                     device atomic_uint *map [[buffer(2)]],texture2d_array<float> tex [[texture(0)]],
                     sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
     if(f.sun.y<0.1) return;
-    Atlas atlas={tex,smp,lights};
+    Atlas atlas={tex,smp,lights,faces};
     uint seed=tid.x+tid.y*512+uint(f.params.x)*101u;
     float2 offset=(float2(tid)+float2(rnd(seed),0.5)-256)/8;
     float3 p=f.eye.xyz+float3(offset.x,0,offset.y)+f.sun.xyz*64;
@@ -215,6 +216,7 @@ int budget(float4 config,uint2 tid,constant Frame &f) {
     return int(max(1.f,config.y));
 }
 kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
+                     constant uint *faces [[buffer(4)]],
                      constant Emitter *lights [[buffer(3)]],
                      device atomic_uint *map [[buffer(2)]],
                      texture2d_array<float> tex [[texture(0)]], depth2d<float> depth [[texture(1)]],
@@ -228,8 +230,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     float3 d=normalize(p-f.eye.xyz);
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
-    Atlas atlas={tex,smp,lights};
-    if(f.params.w>0 && code<524288) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
+    Atlas atlas={tex,smp,lights,faces};
+    if(f.params.w>0 && (code&524288u)==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
     float3 albedo=0;
     float3 c=skyLight(d,f,true);

@@ -155,10 +155,20 @@ struct Pack {
         var issues = Set<String>(), recognized = [String]()
         var total = 0
         let channels = ["color","metalness_emissive_roughness","normal","heightmap"]
-        for block in Block.allCases where block != .air {
-            let key = block.packKey, id = Int(block.rawValue)
-            let base = "textures/blocks/"+key
-            var refs: [String:Any] = ["color":key]
+        var mapped: [String:Any] = [:]
+        if let json = try archive.read("textures/terrain_texture.json"),
+           let root = try? JSONSerialization.jsonObject(with:json,options:.json5Allowed) as? [String:Any] {
+            mapped = root["texture_data"] as? [String:Any] ?? [:]
+        }
+        let keys = Block.allCases.map(\.packKey)+["grass_side","log_oak_top"]
+        for id in 1..<keys.count {
+            let key = keys[id]
+            let item = mapped[key] as? [String:Any]
+            let layer = item?["textures"]
+            let mappedName = (layer as? String) ?? (layer as? [String])?.first
+            let base = try Self.reference(mappedName ?? key,from:"textures/blocks")
+            let folder = base.split(separator:"/").dropLast().joined(separator:"/")
+            var refs: [String:Any] = ["color":base]
             var explicit = false
             if let json = try archive.read(base+".texture_set.json") {
                 guard let root = try? JSONSerialization.jsonObject(with:json,options:.json5Allowed) as? [String:Any],
@@ -178,7 +188,7 @@ struct Pack {
                 let image: TileImage
                 if let constant = Self.uniform(ref,offset) { image = constant }
                 else if let name = ref as? String {
-                    let resolved = try Self.reference(name,from:"textures/blocks")
+                    let resolved = try Self.reference(name,from:folder)
                     let candidates = resolved.hasSuffix(".png") || resolved.hasSuffix(".tga") ?
                         [resolved] : [resolved+".png",resolved+".tga"]
                     var decoded: TileImage?
@@ -200,7 +210,7 @@ struct Pack {
                 total += image.pixels.count
                 guard total<=48*1024*1024 else { throw PackError("Mapped textures exceed 48 MiB decoded. Choose a smaller pack.") }
                 images[id*4+offset] = image
-                if image.frames>1 { issues.insert("Strip first frame only") }
+                if image.frames>1 { issues.insert("Aligned animation strips play at 10 fps") }
                 found = true
             }
             if found { recognized.append(key) }
@@ -209,5 +219,45 @@ struct Pack {
         report = "\(recognized.count) materials · \(images.count) layers · \(archive.fileCount-archive.used) unused files. Scripts ignored.\n"
             + recognized.joined(separator:", ")
         if !issues.isEmpty { report += "\n"+issues.sorted().prefix(10).joined(separator:" · ") }
+        let count = AtlasPlan(self).frames.count
+        guard count*3<=2048, count*extent*extent*16<=96*1024*1024 else {
+            throw PackError("Mapped frames exceed the 96 MiB atlas or layer limit. Select a smaller resolution or subpack.")
+        }
+    }
+}
+
+struct AtlasPlan {
+    struct Frame {
+        let id: Int
+        let block: Block
+        let frame: Int
+    }
+    private(set) var frames = [Frame]()
+    private var faces = [(first: Int,length: Int)]()
+    private(set) var animated = false
+    init(_ pack: Pack) {
+        let count = Block.allCases.count
+        var ranges: [(Int,Int)] = []
+        for id in 0..<(count+2) {
+            let b = id==count ? Block.turf : id==count+1 ? Block.bark : Block(rawValue:UInt8(id))!
+            let n = (0..<4).compactMap { pack.images[id*4+$0]?.frames }.max() ?? 1
+            animated = animated || n>1
+            ranges.append((frames.count,n))
+            for frame in 0..<n { frames.append(Frame(id:id,block:b,frame:frame)) }
+        }
+        for b in Block.allCases {
+            for face in 0..<6 {
+                var slot = Int(b.rawValue)
+                if b == .turf {
+                    if face==3 { slot = Int(Block.earth.rawValue) }
+                    else if face != 2 && pack.images[count*4] != nil { slot = count }
+                }
+                if b == .bark && (face==2 || face==3) && pack.images[(count+1)*4] != nil { slot = count+1 }
+                faces.append(ranges[slot])
+            }
+        }
+    }
+    func slices(_ tick: Int) -> [UInt32] {
+        faces.map { UInt32(($0.first+tick%$0.length)*3) }
     }
 }

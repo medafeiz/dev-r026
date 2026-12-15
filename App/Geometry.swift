@@ -178,17 +178,18 @@ final class Geometry {
     }
 }
 
-func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue) throws -> MTLTexture {
+func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue,_ plan: AtlasPlan) throws -> MTLTexture {
     let size = pack.extent
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:size,height:size,mipmapped:true)
     desc.textureType = .type2DArray
-    desc.arrayLength = Block.allCases.count*3
+    desc.arrayLength = plan.frames.count*3
     desc.usage = .shaderRead
     desc.storageMode = .shared
     let result = try checked(device.makeTexture(descriptor:desc))
-    for b in Block.allCases {
-        let key = Int(b.rawValue)
+    for (slice,item) in plan.frames.enumerated() {
+        let key = item.id, b = item.block, frame = item.frame
         var slices = [[UInt8]](repeating:[],count:3)
+        for i in 0..<3 { slices[i].reserveCapacity(size*size*4) }
         let base = b.base
         for y in 0..<size {
             for x in 0..<size {
@@ -200,16 +201,16 @@ func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue) thro
                 let color: [UInt8] = [paint.x,paint.y,paint.z].map { UInt8(clamping:Int($0*255)+delta) }
                 let alpha: UInt8 = b == .water ? 9 : b.medium ? 6 : b.coverage(u,v)
                 let mer: [UInt8] = [b.metal ? 255 : 0,b.emits ? 255 : 0,b.roughness,255]
-                slices[0] += pack.images[key*4]?.at(x,y,size) ?? (color+[alpha])
-                slices[1] += pack.images[key*4+1]?.at(x,y,size) ?? mer
-                var normal = pack.images[key*4+2]?.at(x,y,size) ?? [128,128,255,128]
-                normal[3] = pack.images[key*4+3]?.at(x,y,size)[0] ?? UInt8(clamping:128+delta)
+                slices[0] += pack.images[key*4]?.at(x,y,size,frame:frame) ?? (color+[alpha])
+                slices[1] += pack.images[key*4+1]?.at(x,y,size,frame:frame) ?? mer
+                var normal = pack.images[key*4+2]?.at(x,y,size,frame:frame) ?? [128,128,255,128]
+                normal[3] = pack.images[key*4+3]?.at(x,y,size,frame:frame)[0] ?? UInt8(clamping:128+delta)
                 slices[2] += normal
             }
         }
         for layer in 0..<3 {
             slices[layer].withUnsafeBytes {
-                result.replace(region:MTLRegionMake2D(0,0,size,size),mipmapLevel:0,slice:key*3+layer,
+                result.replace(region:MTLRegionMake2D(0,0,size,size),mipmapLevel:0,slice:slice*3+layer,
                     withBytes:$0.baseAddress!,bytesPerRow:size*4,bytesPerImage:size*size*4)
             }
         }

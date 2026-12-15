@@ -30,6 +30,14 @@ private final class Pipelines {
     let queue: MTLCommandQueue
     let geometry: Geometry
     let atlas: MTLTexture
+    let layout: AtlasPlan
+    private(set) var slices: [UInt32]
+    private var lastTick = 0
+    func animate(_ now: Double) {
+        guard layout.animated else { return }
+        let tick = Int(now*10)
+        if tick != lastTick { slices = layout.slices(tick); lastTick = tick }
+    }
     let depth: MTLDepthStencilState
     let surface, shadow, display: MTLRenderPipelineState
     let raster, resolve, post, guides: MTLComputePipelineState
@@ -39,7 +47,9 @@ private final class Pipelines {
     private var sampled: Options
     init(_ device: MTLDevice, _ o: Options, _ pack: Pack, _ capable: Bool) throws {
         queue = try checked(device.makeCommandQueue())
-        atlas = try makeAtlas(device,pack,queue)
+        layout = AtlasPlan(pack)
+        slices = layout.slices(0)
+        atlas = try makeAtlas(device,pack,queue,layout)
         geometry = Geometry(device)
         let library = try checked(device.makeDefaultLibrary(),"Missing default.metallib")
         func render(_ name: String,_ pixel: String?,_ format: MTLPixelFormat) throws -> MTLRenderPipelineState {
@@ -194,6 +204,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func encode(_ p: Pipelines,_ t: Targets,_ cb: MTLCommandBuffer,_ o: Options,
                         _ uniform: Frame,_ player: Player,_ eye: V3,_ i: Int,_ lights: [SceneEmitter]) throws {
         var f = uniform
+        p.animate(CACurrentMediaTime())
         for shadow in [true,false] {
             if shadow && o.rt && o.shadows && !o.fog { continue }
             let pass = MTLRenderPassDescriptor()
@@ -208,6 +219,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             e.setRenderPipelineState(shadow ? p.shadow : p.surface)
             e.setDepthStencilState(p.depth)
             e.setFragmentTexture(p.atlas,index:0)
+            e.setFragmentBytes(p.slices,length:p.slices.count*4,index:4)
             p.geometry.draw(e,matrix:shadow ? f.light : f.clip,player:player,camera:eye)
             e.endEncoding()
         }
@@ -219,6 +231,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             if ray || pipeline === p.raster || pipeline === p.guides {
                 let sources = lights.isEmpty ? [SceneEmitter()] : lights
                 enc.setBytes(sources,length:MemoryLayout<SceneEmitter>.stride*sources.count,index:3)
+                enc.setBytes(p.slices,length:p.slices.count*4,index:4)
             }
             enc.setSamplerState(p.sampler,index:0)
             for (slot,texture) in textures.enumerated() { enc.setTexture(texture,index:slot) }
