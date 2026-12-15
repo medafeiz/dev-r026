@@ -147,25 +147,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var metrics = FrameMetrics()
     private var probeStart: Double?
     #if targetEnvironment(simulator)
-    private var smokeSession: UUID?
-    private var smokePass = 0
-    private func verifyLiveChange() {
-        guard CommandLine.arguments.contains("--observatory"), !game.paused, game.change == nil,
-              let world = game.world, !world.chunks.isEmpty, smokePass < 3 else { return }
-        if smokeSession == nil { smokeSession = game.session }
-        guard smokeSession == game.session else { game.record("T03 session replaced"); return }
-        smokePass += 1
-        if smokePass == 3 {
-            let token = CommandLine.arguments.last ?? ""
-            game.record("T03 preserved world through 720-1080-720 raster swaps "+token)
-            return
-        }
-        game.pause()
-        game.editOptions()
-        game.options.output = smokePass == 1 ? 1080 : 720
-        game.options.linear.toggle()
-        game.applyOptions()
-    }
+    private let smoke = SimulatorCheck()
     #endif
     private var then = CACurrentMediaTime(), start = CACurrentMediaTime()
     private var rendered = 0, shown = 0, generated = 0, gpuMS = 0.0, cpuMS = 0.0, fxMS = 0.0, interpMS = 0.0
@@ -331,6 +313,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func submit(_ cb: MTLCommandBuffer, _ stage: Int) {
         let token = generation
         let transaction = staging
+        #if targetEnvironment(simulator)
+        let submittedView = game.cut
+        #endif
         outstanding += 1
         cb.addCompletedHandler { [weak self, retained = buffers] command in
             _ = retained
@@ -352,7 +337,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                     self.staging = nil
                 }
                 #if targetEnvironment(simulator)
-                if stage == 3 { self.verifyLiveChange() }
+                if stage == 3,submittedView == self.game.cut,let size = retained?.size {
+                    self.smoke.shown(self.game,size)
+                }
                 #endif
                 switch stage {
                 case 0: self.gpuMS = elapsed; self.rendered += 1

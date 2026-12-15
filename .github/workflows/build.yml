@@ -66,4 +66,5 @@ jobs:
             validation.log
             menu.png
             observatory.png
+            photo.png
             simulator.log

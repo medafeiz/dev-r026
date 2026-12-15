@@ -1,0 +1,64 @@
+#if targetEnvironment(simulator)
+import UIKit
+
+/// Exercise actual presentation completions, settings transactions, capture
+/// and camera state changes in a fresh synthetic world.
+final class SimulatorCheck {
+    private var session: UUID?
+    private var pass = 0
+    private var anchor = V3.zero
+    private var frozen: Double?
+    private var time: Float = 0
+    private let token = CommandLine.arguments.last ?? ""
+    func shown(_ game: Game,_ dimensions: Dimensions) {
+        guard CommandLine.arguments.contains("--observatory"), !game.paused, game.change == nil,
+              let w = game.world, w.chunks[.zero] != nil, pass<6 else { return }
+        if session == nil { session = game.session; anchor = w.save.player.position }
+        guard session == game.session, anchor == w.save.player.position else {
+            game.record("T03 player or world replaced"); pass = 6; return
+        }
+        guard dimensions.outHeight == (pass==1 ? 1080 : 720) else {
+            game.record("T03 incorrect effective height \(dimensions.outHeight)"); pass = 6; return
+        }
+        switch pass {
+        case 0,1:
+            game.record("T03 completed raster output \(dimensions.outWidth)x\(dimensions.outHeight)")
+            pass += 1
+            game.pause(); game.editOptions()
+            game.options.output = pass == 1 ? 1080 : 720
+            game.options.linear.toggle()
+            game.applyOptions()
+        case 2:
+            guard w.safeForCinema, w.chunks.count>=9 else { return }
+            game.record("T03 preserved world through 720-1080-720 raster swaps "+token)
+            frozen = w.save.climate?.elapsed; time = w.save.time
+            game.viewScene(.photo)
+            game.capture = true
+            pass += 1
+        case 3:
+            guard !game.capture, !game.savingPhoto else { return }
+            guard let url = game.photoURL, let photo = UIImage(contentsOfFile:url.path)?.cgImage,
+                  photo.width == dimensions.outWidth, photo.height == dimensions.outHeight,
+                  game.cameraMode == .photo, w.save.climate?.elapsed == frozen, w.save.time == time else {
+                game.record("T13 photo validation failed "+game.photoNotice); pass = 6; return
+            }
+            game.record("T13 photo PNG \(photo.width)x\(photo.height) with frozen world")
+            game.exitCamera()
+            game.viewScene(.cinema)
+            pass += 1
+        case 4:
+            guard game.cameraMode == .cinema else { game.record("T13 orbit failed"); pass = 6; return }
+            game.activity()
+            guard game.cameraMode == .player else { game.record("T13 input restore failed"); pass = 6; return }
+            // Put the floor within interaction reach for the final HUD screenshot.
+            w.save.player.pitch = -0.36
+            pass += 1
+        default:
+            if w.save.player.target(w.read) != nil {
+                game.record("T13 photo and orbit restored player "+token)
+                pass = 6
+            }
+        }
+    }
+}
+#endif

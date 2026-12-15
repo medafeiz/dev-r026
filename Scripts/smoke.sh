@@ -26,11 +26,12 @@ data=$(xcrun simctl get_app_container "$phone" "$id" data)
 probe=$(uuidgen)
 xcrun simctl launch "$phone" "$id" --observatory "$probe"
 marker="T03 preserved world through 720-1080-720 raster swaps $probe"
+camera="T13 photo and orbit restored player $probe"
 log="$data/Documents/Medalight.log"
 for attempt in {1..90}; do
   if test -s "$log"; then
     cp "$log" simulator.log
-    if grep -Fq "$marker" simulator.log && grep -Fq 'Raster' simulator.log; then break; fi
+    if grep -Fq "$camera" simulator.log && grep -Fq 'Raster' simulator.log; then break; fi
   fi
   sleep 2
 done
@@ -41,7 +42,10 @@ if ! test -s simulator.log; then
 fi
 cat simulator.log
 grep -Fq "$marker" simulator.log
+grep -Fq "$camera" simulator.log
 grep -Fq 'Raster' simulator.log
 grep -Fq 'T11 Metal sample budgets passed' simulator.log
+cp "$data"/Documents/Medalight-*.png photo.png
+sips -g pixelHeight -g pixelWidth photo.png
 find "$data/Library/Application Support/Worlds" -name '*.world' | grep -q world
 xcrun simctl terminate "$phone" "$id"
