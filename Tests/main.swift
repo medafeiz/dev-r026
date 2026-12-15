@@ -533,6 +533,26 @@ live.meshUploaded(.zero)
 live.refreshLights()
 precondition(live.lights.isEmpty && live.save.lamps?[fixturePos] == nil)
 print("PASS adjustable spotlight direction, color, packing, save and removal")
+do {
+    var nearest = NearbyLights(.zero)
+    for x in (-200...200).reversed() { nearest.consider(Cell(Int32(x),0,0)) }
+    func source(_ p: Cell) -> SceneEmitter {
+        let block: Block = p.x == 0 ? .rgbLamp : .whiteLamp
+        var lamp = LampSettings(block)
+        if p.x == 0 { lamp.power = 0 }
+        return SceneEmitter(p,block,lamp)
+    }
+    let lights = nearest.ordered(previous:[],source:source)
+    let xs = lights.map { Int(floor($0.center.x)) }
+    precondition(xs.count == 32 && Set(xs) == Set(-16...15))
+    precondition(Array(xs.prefix(4)) == [-1,1,-2,2] && xs.last == 0)
+    let stable = nearest.ordered(previous:[source(Cell(1,0,0))],source:source)
+    precondition(stable.first?.center.x == 1.5)
+    var photo = NearbyLights(Cell(24,0,0))
+    for x: Int32 in 0...60 { photo.consider(Cell(x,0,0)) }
+    precondition(photo.ordered(previous:lights,source:source).first?.center.x == 24.5)
+    print("PASS T04 bounded lamp selection, camera movement, dark sources and stable ties")
+}
 let bench = Cell(9,59,10)
 live.change(bench,.swivelMirror)
 live.rotate(bench,45)

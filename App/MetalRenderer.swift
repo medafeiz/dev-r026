@@ -705,7 +705,6 @@ final class Renderer: NSObject, MTKViewDelegate {
                 guard scene.ingest(world) else { game.reduceMemory(); stop("Geometry allocation failed"); return }
             }
             world.meshUploaded(uploadKey)
-            world.refreshLights()
             let avatar = world.save.player
             var stateForView = world.save
             var eye = avatar.camera(world.read)
@@ -736,6 +735,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 stateForView.player = game.measuringDiffuse ? CameraProbe.diffusePose(elapsed) : CameraProbe.pose(elapsed)
                 eye = stateForView.player.camera(world.read)
             }
+            world.refreshLights(at:eye)
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
             let interval = clock.interval(now,reset:uniformReset)
             let cut = uniformReset || (previous?.params.w ?? 0) != flag(o.path)

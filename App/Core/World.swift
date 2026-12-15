@@ -202,18 +202,15 @@ final class World {
         invalidateLighting(p,p)
         lightOrigin = nil
     }
-    func refreshLights() {
-        let eye = cell(save.player.eyes)
+    func refreshLights(at camera: V3? = nil) {
+        let eye = cell(camera ?? save.player.eyes)
         guard eye != lightOrigin else { return }
         lightOrigin = eye
-        let sources = lightCells.values.flatMap { $0 }.map { p in
-            (p,simd_distance_squared(V3(p),V3(eye)))
-        }.sorted { a,b in
-            if a.1 != b.1 { return a.1 < b.1 }
-            if a.0.x != b.0.x { return a.0.x < b.0.x }
-            return a.0.y == b.0.y ? a.0.z < b.0.z : a.0.y < b.0.y
+        var sources = NearbyLights(eye)
+        for positions in lightCells.values {
+            for p in positions { sources.consider(p) }
         }
-        lights = sources.prefix(32).map { p,_ in
+        lights = sources.ordered(previous:lights) { p in
             let block = read(p)
             return SceneEmitter(p,block,save.lamps?[p] ?? LampSettings(block))
         }

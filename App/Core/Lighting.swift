@@ -34,3 +34,51 @@ struct SceneEmitter {
         direction = V4(lamp.axis,oriented ? cos(lamp.cone*Float.pi/360) : -1)
     }
 }
+
+/// The shader has room for 32 material records and directly samples four
+/// emitters. Keep temporary storage bounded even for lamp-filled chunks.
+struct NearbyLights {
+    private struct Candidate {
+        let p: Cell
+        let distance: Float
+        func precedes(_ other: Candidate) -> Bool {
+            if distance != other.distance { return distance<other.distance }
+            if p.x != other.p.x { return p.x<other.p.x }
+            return p.y == other.p.y ? p.z<other.p.z : p.y<other.p.y
+        }
+    }
+    private var nearest = [Candidate]()
+    let eye: Cell
+    init(_ eye: Cell) {
+        self.eye = eye
+        nearest.reserveCapacity(32)
+    }
+    mutating func consider(_ position: Cell) {
+        let item = Candidate(p:position,distance:simd_distance_squared(V3(position),V3(eye)))
+        if nearest.count == 32 {
+            guard item.precedes(nearest[31]) else { return }
+            nearest.removeLast()
+        }
+        var i = nearest.count
+        while i>0 && item.precedes(nearest[i-1]) { i -= 1 }
+        nearest.insert(item,at:i)
+    }
+    func ordered(previous: [SceneEmitter],source: (Cell) -> SceneEmitter) -> [SceneEmitter] {
+        let active = Set(previous.prefix(4).map { cell(V3($0.center.x,$0.center.y,$0.center.z)) })
+        var ranked = [(item:Candidate,light:SceneEmitter,score:Float)]()
+        ranked.reserveCapacity(nearest.count)
+        for item in nearest {
+            let light = source(item.p)
+            let peak = max(light.color.x,light.color.y,light.color.z)
+            // Prefer powerful local lights over dim foliage. Modest hysteresis
+            // keeps nearly equal sources from swapping at every cell boundary.
+            let power = light.center.w*peak*peak
+            let score = power*(active.contains(item.p) ? 1.125 : 1)/(4+item.distance)
+            ranked.append((item,light,score))
+        }
+        ranked.sort { a,b in
+            a.score == b.score ? a.item.precedes(b.item) : a.score>b.score
+        }
+        return ranked.map { $0.light }
+    }
+}
