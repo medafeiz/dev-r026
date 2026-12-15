@@ -43,15 +43,23 @@ final class Geometry {
     var invalid = true
     #if !targetEnvironment(simulator)
     var scene: MTLAccelerationStructure?
+    private var sceneResources: [MTLResource] = []
+    private var instanceTable: MTLBuffer?
+    private var tableAllocations = 0, tableHits = 0
     private var scratch: MTLBuffer?
     private var trimScratch = false
     private var builds = 0, scratchAllocations = 0, scratchHits = 0
     var buildReport: String {
-        "AS builds \(builds) · scratch allocated \(scratchAllocations) · reused \(scratchHits) · held \((scratch?.length ?? 0)/1024) KiB"
+        "AS builds \(builds) · scratch allocated \(scratchAllocations) · reused \(scratchHits) · held \((scratch?.length ?? 0)/1024) KiB" +
+        " · instance tables \(tableAllocations) · reused \(tableHits)"
     }
-    func limitScratch(_ trim: Bool) {
+    func limitBuildCaches(_ trim: Bool) {
         trimScratch = trim
-        if trim { scratch = nil }
+        if trim { scratch = nil; instanceTable = nil }
+    }
+    func declareSceneReads(_ encoder: MTLComputeCommandEncoder) {
+        // Declare exactly the indirect resources referenced by this TLAS.
+        if !sceneResources.isEmpty { encoder.useResources(sceneResources,usage:.read) }
     }
     var bytes: Int { meshes.values.reduce(distant?.vertices.length ?? 0) { $0+$1.vertices.length+($1.blas?.size ?? 0) } }
     #else
@@ -154,6 +162,8 @@ final class Geometry {
     #if !targetEnvironment(simulator)
     func invalidateAcceleration() {
         scene = nil
+        sceneResources = []
+        instanceTable = nil
         scratch = nil
         fillingAcceleration = false
         for m in meshes.values { m.blas = nil }
@@ -184,9 +194,33 @@ final class Geometry {
         builds += 1
         return target
     }
+    private func instances(_ count: Int) throws -> MTLBuffer {
+        let stride = MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride
+        let plan = InstanceTable(count:count,capacity:(instanceTable?.length ?? 0)/stride,trim:trimScratch)
+        if plan.entriesToAllocate==0,let instanceTable {
+            tableHits += 1
+            return instanceTable
+        }
+        // Immutable after creation. A growing scene gets a fresh buffer
+        // while previously submitted commands retain their original table.
+        var item = MTLAccelerationStructureInstanceDescriptor()
+        item.transformationMatrix = MTLPackedFloat4x3(columns:(
+            MTLPackedFloat3Make(1,0,0),MTLPackedFloat3Make(0,1,0),
+            MTLPackedFloat3Make(0,0,1),MTLPackedFloat3Make(0,0,0)))
+        item.options = .opaque
+        item.mask = 255
+        var rows = Array(repeating:item,count:plan.entriesToAllocate)
+        for i in rows.indices { rows[i].accelerationStructureIndex = UInt32(i) }
+        let table = try checked(device.makeBuffer(bytes:rows,length:rows.count*stride,options:.storageModeShared))
+        tableAllocations += 1
+        if plan.retain { instanceTable = table }
+        return table
+    }
     func update(_ cb: MTLCommandBuffer, enabled: Bool) throws -> Bool {
         guard enabled else {
             scratch = nil
+            instanceTable = nil
+            sceneResources = []
             if scene == nil && !fillingAcceleration && !invalid { return false }
             scene = nil
             fillingAcceleration = false
@@ -196,6 +230,7 @@ final class Geometry {
         }
         if scene != nil && !invalid { return true }
         scene = nil
+        sceneResources = []
         var built = 0
         for mesh in meshes.values where mesh.blas == nil {
             guard built < 2 else { fillingAcceleration = true; return false }
@@ -216,24 +251,12 @@ final class Geometry {
         invalid = false; fillingAcceleration = false
         let list = meshes.values.compactMap(\.blas)
         if list.isEmpty { return false }
-        // MTLAccelerationStructureInstanceDescriptor uses a packed 4x3 affine transform.
-        var instances = [MTLAccelerationStructureInstanceDescriptor]()
-        for i in list.indices {
-            var item = MTLAccelerationStructureInstanceDescriptor()
-            item.transformationMatrix = MTLPackedFloat4x3(columns:(
-                MTLPackedFloat3Make(1,0,0),MTLPackedFloat3Make(0,1,0),
-                MTLPackedFloat3Make(0,0,1),MTLPackedFloat3Make(0,0,0)))
-            item.options = .opaque
-            item.mask = 255
-            item.accelerationStructureIndex = UInt32(i)
-            instances.append(item)
-        }
         let top = MTLInstanceAccelerationStructureDescriptor()
         top.instanceCount = list.count
         top.instancedAccelerationStructures = list
-        let size = instances.count*MemoryLayout<MTLAccelerationStructureInstanceDescriptor>.stride
-        top.instanceDescriptorBuffer = try checked(device.makeBuffer(bytes:instances,length:size,options:.storageModeShared))
+        top.instanceDescriptorBuffer = try instances(list.count)
         scene = try build(top,cb)
+        sceneResources = list.map { $0 as MTLResource }
         return true
     }
 

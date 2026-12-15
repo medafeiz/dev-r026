@@ -652,6 +652,21 @@ precondition(largeScratch.additional==BuildScratch.cacheLimit+1 && !largeScratch
 precondition(trimmedScratch.additional==2048 && !trimmedScratch.retain)
 precondition(BuildScratch(required:0,resident:0,trim:false).additional==256)
 print("PASS T08 acceleration scratch reuse, one-off limits and pressure release policy")
+do {
+    var capacity = 0, tables = 0
+    for count in 1...1024 {
+        let plan = InstanceTable(count:count,capacity:capacity,trim:false)
+        if plan.entriesToAllocate>0 { capacity = plan.entriesToAllocate; tables += 1 }
+        precondition(plan.retain && capacity>=count && capacity-count<64)
+    }
+    precondition(tables==16 && capacity==1024)
+    precondition(InstanceTable(count:49,capacity:capacity,trim:false).entriesToAllocate==0)
+    let trimmed = InstanceTable(count:49,capacity:capacity,trim:true)
+    let huge = InstanceTable(count:1025,capacity:capacity,trim:false)
+    precondition(!trimmed.retain && trimmed.entriesToAllocate==49)
+    precondition(!huge.retain && huge.entriesToAllocate==1025)
+    print("PASS T08 bounded immutable instance table growth, reuse and trimming")
+}
 var realClock = RenderClock()
 precondition(realClock.interval(1,reset:false)==0)
 realClock.submitted(1)

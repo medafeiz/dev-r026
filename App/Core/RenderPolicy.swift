@@ -15,6 +15,17 @@ struct BuildScratch {
     }
 }
 
+/// All scene geometry is already in world space. Every top-level instance
+/// uses the same identity transform and its own consecutive array index.
+struct InstanceTable {
+    let entriesToAllocate: Int
+    let retain: Bool
+    init(count: Int,capacity: Int,trim: Bool) {
+        retain = !trim && count<=1024
+        entriesToAllocate = retain ? (count<=capacity ? 0 : ((count+63)/64)*64) : count
+    }
+}
+
 struct RenderPlan {
     let options: Options
     let cap: Int

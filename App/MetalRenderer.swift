@@ -57,9 +57,7 @@ private final class DiffuseMeasurement {
             enc.setBytes(pipeline.slices,length:pipeline.slices.count*4,index:4)
             enc.setTexture(pipeline.atlas,index:0); enc.setTexture(targets.shadow,index:1)
             enc.setSamplerState(pipeline.sampler,index:0)
-            for b in pipeline.geometry.meshes.values {
-                if let blas = b.blas { enc.useResource(blas,usage:.read) }
-            }
+            pipeline.geometry.declareSceneReads(enc)
             enc.dispatchThreads(MTLSize(width:n,height:1,depth:1),
                 threadsPerThreadgroup:MTLSize(width:paths.threadExecutionWidth,height:1,depth:1))
             recorded = true
@@ -424,7 +422,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             if ray {
                 enc.setAccelerationStructure(p.geometry.scene,bufferIndex:1)
                 enc.setBuffer(p.map,offset:0,index:2)
-                for m in p.geometry.meshes.values { if let a = m.blas { enc.useResource(a,usage:.read) } }
+                p.geometry.declareSceneReads(enc)
             }
             #endif
             let grid = MTLSize(width:photons ? 512 : t.size.width,height:photons ? 512 : t.size.height,depth:1)
@@ -616,7 +614,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             interpolation:game.features.interpolation,display:maxHz,heat:Heat(rawValue:state.rawValue) ?? .critical,
             pressure:game.pressure,now:now)
         #if !targetEnvironment(simulator)
-        p.geometry.limitScratch(plan.trim)
+        p.geometry.limitBuildCaches(plan.trim)
         #endif
         if plan.trim { world.stream(plan.options.distance); p.geometry.purgeDistant(world) }
         if plan.pause {
