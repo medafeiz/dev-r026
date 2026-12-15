@@ -41,6 +41,23 @@ for _ in 0..<900 { climate.tick(1/60,terrain:config,at:.zero) }
 precondition(climate.rain<0.01 && climate.wetness<1)
 print("PASS celestial alignment, eclipse light levels and independent wet weather clock")
 config.seed = -1729
+var originalTerrain = config
+originalTerrain.generation = nil
+let legacyTerrainData = try JSONEncoder().encode(originalTerrain)
+let decodedTerrain = try JSONDecoder().decode(Terrain.self,from:legacyTerrainData)
+precondition(decodedTerrain.generation == nil)
+var foundRain = false, foundCrystal = false
+for x: Int32 in -16...16 {
+    for z: Int32 in -16...16 {
+        let surface = Cell(x*23,80,z*23)
+        let cave = Cell(x*23,25,z*23)
+        if config.habitat(surface) == .rainforest { foundRain = true }
+        if config.habitat(cave) == .crystalCaves { foundCrystal = true }
+        precondition(decodedTerrain.habitat(surface) != .rainforest && decodedTerrain.habitat(cave) != .crystalCaves)
+    }
+}
+precondition(foundRain && foundCrystal)
+print("PASS new biome distribution and legacy terrain marker")
 let key = Tile(-1,0)
 let a = config.generate(key,edits:[:])
 let b = config.generate(key,edits:[:])

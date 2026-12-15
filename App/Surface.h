@@ -63,7 +63,7 @@ static inline float2 surfaceUV(float3 p,float3 axis) {
 }
 static inline bool covered(uint code,float3 p,texture2d_array<float> tex,constant uint *faces) {
     uint id=(code>>3u)&255u;
-    if(id<7 || id>9) return true;
+    if(!((id>=7 && id<=9) || (id>=53 && id<=55) || id==62 || id==63)) return true;
     constexpr sampler mask(coord::normalized,address::repeat,filter::nearest);
     return tex.sample(mask,surfaceUV(p,normalFor(code)),faces[id*6+(code&7u)],level(0)).a>=0.5;
 }

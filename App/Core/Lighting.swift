@@ -18,6 +18,7 @@ struct LampSettings: Codable, Equatable {
     }
     init(_ b: Block) {
         color = b.base
+        if b.plant { power = 6*50/255 }
         if b == .beamLamp { cone = 10 }
     }
 }

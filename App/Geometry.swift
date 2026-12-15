@@ -200,7 +200,7 @@ func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue,_ pla
                 let paint = b == .flower && v>7 ? Block.grass.base : base
                 let color: [UInt8] = [paint.x,paint.y,paint.z].map { UInt8(clamping:Int($0*255)+delta) }
                 let alpha: UInt8 = b == .water ? 9 : b.medium ? 6 : b.coverage(u,v)
-                let mer: [UInt8] = [b.metal ? 255 : 0,b.emits ? 255 : 0,b.roughness,255]
+                let mer: [UInt8] = [b.metal ? 255 : 0,b.emits ? (b.plant ? 50 : 255) : 0,b.roughness,255]
                 slices[0] += pack.images[key*4]?.at(x,y,size,frame:frame) ?? (color+[alpha])
                 slices[1] += pack.images[key*4+1]?.at(x,y,size,frame:frame) ?? mer
                 var normal = pack.images[key*4+2]?.at(x,y,size,frame:frame) ?? [128,128,255,128]

@@ -19,6 +19,8 @@ enum Block: UInt8, CaseIterable, Codable {
     case polishedSteel, brushedSteel, chalk
     case whiteLamp, redLamp, orangeLamp, goldLamp, limeLamp, greenLamp, cyanLamp
     case skyLamp, blueLamp, purpleLamp, pinkLamp, rgbLamp, spotLamp, beamLamp
+    case moonFern, glowcap, seaSpark, coalOre, ironOre
+    case planks, furnace, chest, tilledSoil, seedling, wheat, bed
     var name: String {
         if self == .lamp { return "Warm lamp" }
         if self == .rgbLamp { return "RGB lamp" }
@@ -27,7 +29,7 @@ enum Block: UInt8, CaseIterable, Codable {
             text.append(c)
         }.capitalized
     }
-    var emits: Bool { self == .lamp || (39...52).contains(rawValue) }
+    var emits: Bool { self == .lamp || (39...55).contains(rawValue) }
     var adjustable: Bool { self == .rgbLamp || self == .spotLamp || self == .beamLamp }
     var metal: Bool { self == .copper || self == .mirror || self == .polishedSteel || self == .brushedSteel }
     var roughness: UInt8 {
@@ -45,25 +47,28 @@ enum Block: UInt8, CaseIterable, Codable {
     var group: String {
         if emits || medium || metal || self == .chalk { return "Workshop" }
         switch self {
-        case .bark, .leaves, .grass, .flower: return "Plants"
-        case .glass, .amber, .copper, .mirror, .lamp, .tile: return "Workshop"
+        case .bark, .leaves, .grass, .flower, .seedling, .wheat: return "Plants"
+        case .glass, .amber, .copper, .mirror, .lamp, .tile, .planks, .furnace, .chest, .bed: return "Workshop"
         default: return "Terrain"
         }
     }
     var medium: Bool { self == .water || self == .glass || self == .amber || (20...35).contains(rawValue) }
-    var plant: Bool { self == .grass || self == .flower }
+    var plant: Bool { self == .grass || self == .flower || (53...55).contains(rawValue) || self == .seedling || self == .wheat }
     var cutout: Bool { plant || self == .leaves }
     func coverage(_ u: Int,_ v: Int) -> UInt8 {
         switch self {
         case .leaves:
             return ((u*37+v*17+u*v*13) % 23 < 5) ? 0 : 255
-        case .grass:
+        case .grass, .moonFern, .seaSpark, .wheat, .seedling:
+            if self == .seedling && v<11 { return 0 }
             let rise = 15-v
             for blade in 0..<5 where rise < 7+(blade*7)%9 {
                 let x = 2+blade*3+(blade-2)*rise/9
                 if abs(u-x) <= (rise < 5 ? 1 : 0) { return 255 }
             }
             return 0
+        case .glowcap:
+            return (abs(u-8)<=5 && (9...11).contains(v)) || (abs(u-8)<=2 && v>=7) ? 255 : 0
         case .flower:
             let dx = abs(u-8), dy = abs(v-5)
             let petal = dx+dy <= 5 && (dx <= 1 || dy <= 1 || dx+dy <= 4)
@@ -72,7 +77,7 @@ enum Block: UInt8, CaseIterable, Codable {
         default: return 255
         }
     }
-    var solid: Bool { self != .air && self != .water && self != .flower && self != .grass }
+    var solid: Bool { self != .air && self != .water && !plant }
     var rgb: UInt32 {
         [0,0x71ac54,0x926341,0x686477,0xe7c992,0xe6f6ff,0x855037,0x437938,
          0x95c946,0xffb749,0x358aad,0xccfaff,0xffae45,0xc87849,0xe2e6ef,0xffdb88,
@@ -81,7 +86,9 @@ enum Block: UInt8, CaseIterable, Codable {
          0x445af2,0xa173fa,0xcf54ed,0xff73c1,0x6c7382,0xd2efff,0xdedfe8,0x7fe1e8,
          0xe5e9ef,0xa7b3c0,0xeae4de,
          0xfffef9,0xff3825,0xff801f,0xffdf49,0xb1ff45,0x33fd65,0x36fcfc,
-         0x77bfff,0x406bff,0xba55ff,0xff54bb,0xffffff,0xffffff,0xffffff][Int(rawValue)]
+         0x77bfff,0x406bff,0xba55ff,0xff54bb,0xffffff,0xffffff,0xffffff,
+         0x5bffc0,0xb586ff,0x59ecff,0x34313b,0xb58e76,
+         0xc38d51,0x555567,0xad6536,0x643820,0x68bd44,0xf4ce56,0xb93f41][Int(rawValue)]
     }
     var base: V3 {
         let c = rgb
@@ -96,13 +103,31 @@ enum Block: UInt8, CaseIterable, Codable {
 }
 
 enum Landscape: String, Codable, CaseIterable { case islands, flat, observatory }
+enum Habitat { case dunes, meadow, cedar, highlands, snowfields, rainforest, crystalCaves }
 struct Terrain: Codable, Equatable {
+    // A missing marker decodes as nil, preserving Phase 1 terrain in old saves.
+    var generation: Int? = 2
     var kind: Landscape = .islands
     var seed = Int32.random(in: 0...Int32.max)
     var height = 56
     var sea = 58
     var scale = 88
-    var valid: Bool { (8...128).contains(height) && (8...108).contains(sea) && (24...240).contains(scale) }
+    var valid: Bool { (generation == nil || generation == 2) && (8...128).contains(height) && (8...108).contains(sea) && (24...240).contains(scale) }
+
+    func habitat(_ p: Cell) -> Habitat {
+        guard kind == .islands else { return .meadow }
+        let x = p.x, z = p.z
+        if generation == 2 && p.y<43 && noise(x,z,45,29)>0.63 { return .crystalCaves }
+        let climate = noise(x,z,scale,1)
+        if climate<0.24 { return .dunes }
+        if climate>0.79 { return .snowfields }
+        if climate>0.65 { return .highlands }
+        if rainforest(x,z,climate) { return .rainforest }
+        return climate>0.5 ? .cedar : .meadow
+    }
+    private func rainforest(_ x: Int32,_ z: Int32,_ climate: Float) -> Bool {
+        generation==2 && (0.24...0.65).contains(climate) && noise(x,z,68,27)>0.62
+    }
 
     func hash(_ x: Int32, _ z: Int32, _ salt: UInt32 = 0) -> UInt32 {
         var h = UInt32(bitPattern: x) &* 0x8da6b343 ^ UInt32(bitPattern: z) &* 0xd8163841
@@ -141,48 +166,66 @@ struct Terrain: Codable, Equatable {
         let y = limited(Int(surface), 4, 245)
         let top: Block = y <= sea + 1 || climate < 0.24 ? .sand :
             climate > 0.79 || y > sea + 46 ? .snow : climate > 0.65 ? .basalt : .turf
-        let roll = hash(x,z,7) % (climate > 0.5 ? 41 : 151)
+        let roll = hash(x,z,7) % (rainforest(x,z,climate) ? 23 : climate > 0.5 ? 41 : 151)
         return (y,top,roll)
     }
 
     func generate(_ key: Tile, edits: [Cell: Block], water: [Cell:UInt8] = [:]) -> Chunk {
         var result = Chunk(key)
         let ox = key.x * 16, oz = key.y * 16
-        var trees: [Cell] = []
+        var trees: [(Cell,Bool)] = []
         for x in (ox-3)...(ox+18) {
             for z in (oz-3)...(oz+18) {
                 let (top, surface, roll) = column(x,z)
+                let tropical = kind == .islands && rainforest(x,z,noise(x,z,scale,1))
                 if surface == .turf && roll == 0 && (abs(x)>2 || abs(z-6)>2) {
-                    trees.append(Cell(x,Int32(top),z))
+                    trees.append((Cell(x,Int32(top),z),tropical))
                 }
                 guard result.covers(x,z) else { continue }
                 if kind == .islands {
                     let climate = noise(x,z,scale,1)
-                    result.setBiome(x,z,climate<0.24 ? 1 : climate>0.65 ? 2 : climate>0.5 ? 3 : 0)
+                    result.setBiome(x,z,climate<0.24 ? 1 : climate>0.65 ? 2 : tropical ? 3 : 0)
                 }
                 let cave = noise(x,z,17,8), chamber = noise(x,z,11,9)
                 let center = Int(cave * 34) + 9
                 let radius = Int(chamber * 10) - 4
+                let minerals = generation==2 && kind == .islands
+                let vein = minerals ? hash(x,z,31) : 0
+                let crystal = minerals && radius>=1 && noise(x,z,45,29)>0.63
                 for y in 0...top {
-                    if kind == .islands && y > 2 && y < top-3 && abs(y-center) <= radius { continue }
-                    let material: Block = y == top ? surface : y >= top-3 ? .earth : .basalt
+                    if kind == .islands && y > 2 && y < top-3 && abs(y-center) <= radius {
+                        if crystal && y==center-radius {
+                            if vein%7==0 { result[Cell(x,Int32(y),z)] = .glowcap }
+                            else if vein%4==0 { result[Cell(x,Int32(y),z)] = .crystal }
+                        }
+                        continue
+                    }
+                    var material: Block = y == top ? surface : y >= top-3 ? .earth : .basalt
+                    if minerals && material == .basalt && y>1 && y<top-4 {
+                        if y == Int(vein%43)+4 { material = .ironOre }
+                        else if y == top-Int((vein>>8)%25)-5 { material = .coalOre }
+                    }
                     result[Cell(x,Int32(y),z)] = material
                 }
                 if kind == .islands {
                     if top < sea {
                         for y in (top+1)...sea { result[Cell(x,Int32(y),z)] = .water }
+                        if minerals && top+2<sea && vein%79==0 { result[Cell(x,Int32(top+1),z)] = .seaSpark }
+                    } else if tropical && surface == .turf && roll==6 {
+                        result[Cell(x,Int32(top+1),z)] = .moonFern
                     } else if surface == .turf && roll > 0 && roll < 6 {
                         result[Cell(x,Int32(top+1),z)] = roll == 2 ? .flower : .grass
                     }
                 }
             }
         }
-        for p in trees {
-            for y in 1...6 { result[p &+ Cell(0,Int32(y),0)] = .bark }
+        for (p,tropical) in trees {
+            let trunk = tropical ? 9 : 6
+            for y in 1...trunk { result[p &+ Cell(0,Int32(y),0)] = .bark }
             for x in -2...2 {
                 for z in -2...2 {
                     for y in 4...7 where abs(x)+abs(z)+abs(y-5) <= 3 {
-                        let c = p &+ Cell(Int32(x),Int32(y),Int32(z))
+                        let c = p &+ Cell(Int32(x),Int32(y+trunk-6),Int32(z))
                         if result[c] == .air { result[c] = .leaves }
                     }
                 }
