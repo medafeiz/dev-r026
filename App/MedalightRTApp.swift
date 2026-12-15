@@ -48,6 +48,9 @@ private let mint = Color(red:0.52,green:0.93,blue:0.74)
 private struct Root: View {
     @ObservedObject var game: Game
     @State private var picking = false
+    @State private var renaming: WorldInfo?
+    @State private var removing: WorldInfo?
+    @State private var newName = ""
     @State private var config = Terrain()
     @State private var title = ""
     @State private var seed = ""
@@ -90,12 +93,31 @@ private struct Root: View {
                     if !game.status.isEmpty { Text(game.status).font(.caption).foregroundStyle(.yellow).lineLimit(3) }
                 }
                 .padding(14).frame(maxWidth:960).buttonStyle(.bordered).tint(mint)
-                .disabled(game.loading)
+                .disabled(game.loading || (game.panel == .worlds && game.saving))
                 if game.loading { ProgressView().padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:16)) }
             }
         }
-        .fileImporter(isPresented:$picking,allowedContentTypes:[UTType(filenameExtension:"mcpack") ?? .data,.data]) {
-            do { game.importPack(try $0.get()) } catch { game.note(error.localizedDescription) }
+        .fileImporter(isPresented:$picking,allowedContentTypes:[.data]) {
+            do {
+                let url = try $0.get()
+                if game.panel == .worlds { game.importWorld(url) }
+                else { game.importPack(url) }
+            } catch { game.note(error.localizedDescription) }
+        }
+        .alert("Rename world",isPresented:Binding(get:{renaming != nil},set:{if !$0 { renaming = nil }}),presenting:renaming) { item in
+            TextField("World name",text:$newName)
+            Button("Cancel",role:.cancel) {}
+            Button("Save") {
+                let title = newName
+                game.modifyWorld { try $0.rename(item.id,to:title) }
+            }.disabled(newName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        }
+        .confirmationDialog("Delete world?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),
+                            titleVisibility:.visible,presenting:removing) { item in
+            Button("Delete “\(item.name)”",role:.destructive) { game.modifyWorld { try $0.retire(item.id) } }
+            Button("Cancel",role:.cancel) {}
+        } message: { _ in
+            Text("A recovery copy will remain in local app storage.")
         }
     }
     func back() {
@@ -112,7 +134,7 @@ private struct Root: View {
             VStack(alignment:.leading,spacing:12) {
                 Image(systemName:"cube.transparent.fill").font(.system(size:46)).foregroundStyle(mint)
                 Text("MedalightRT").font(.system(size:34,weight:.black,design:.rounded))
-                Text("CREATIVE   /   PHASE 1").tracking(3).font(.caption).foregroundStyle(mint)
+                Text("CREATIVE   /   1.1").tracking(3).font(.caption).foregroundStyle(mint)
                 Button("Create world",systemImage:"plus") {
                     config = Terrain(); title = ""; seed = ""; custom = false; game.panel = .create
                 }.buttonStyle(.borderedProminent).foregroundStyle(.black)
@@ -120,6 +142,11 @@ private struct Root: View {
                     Button("Settings") { game.editOptions() }
                     Button("Materials") { game.panel = .packs }
                 }
+                Button("Import .world",systemImage:"square.and.arrow.down") { picking = true }
+                if game.canRestoreGraphics {
+                    Button("Reapply previous graphics") { game.restoreGraphics() }
+                }
+                if game.saving { ProgressView("Saving world") }
             }
             VStack(alignment:.leading) {
                 Text("Worlds").font(.title2.bold())
@@ -132,11 +159,26 @@ private struct Root: View {
                             Label("New lighting test scene",systemImage:"sun.max.fill").frame(maxWidth:.infinity,alignment:.leading)
                         }
                         ForEach(game.worlds) { item in
+                            HStack {
                             Button { game.open(item.id) } label: {
                                 VStack(alignment:.leading) {
                                     Text(item.name).bold()
                                     Text(item.detail).font(.caption).foregroundStyle(.white.opacity(0.8))
                                 }.frame(maxWidth:.infinity,alignment:.leading).padding(4)
+                            }
+                            Menu {
+                                Button("Rename") { newName = item.name; renaming = item }
+                                Button("Duplicate") {
+                                    game.modifyWorld { db in
+                                        guard let save = db.load(item.id) else { throw CocoaError(.fileReadCorruptFile) }
+                                        try db.copyWorld(save)
+                                    }
+                                }
+                                ShareLink("Export .world",item:game.archive.path(item.id))
+                                Button("Delete",role:.destructive) { removing = item }
+                            } label: {
+                                Image(systemName:"ellipsis.circle").frame(width:38,height:38)
+                            }.accessibilityLabel("Manage "+item.name)
                             }
                         }
                     }

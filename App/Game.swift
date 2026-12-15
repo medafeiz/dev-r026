@@ -68,6 +68,7 @@ final class Game: ObservableObject {
     @Published var worlds: [WorldInfo] = []
     @Published var loading = false
     @Published var status = ""
+    @Published private(set) var canRestoreGraphics = false
     @Published var warning = ""
     @Published var stats = ""
     @Published var pack = Pack()
@@ -97,7 +98,7 @@ final class Game: ObservableObject {
     var logs: URL { folder.appendingPathComponent("Medalight.log") }
     private var packURL: URL { URL.applicationSupportDirectory.appendingPathComponent("User.mcpack") }
     private let prefs = UserDefaults.standard
-    private var saving = false
+    @Published private(set) var saving = false
     private var pendingSave: Save?
     private var saveTask: UIBackgroundTaskIdentifier = .invalid
 
@@ -108,15 +109,27 @@ final class Game: ObservableObject {
         let bytes = UserDefaults.standard.data(forKey:"options")
         options = recovery ? .profile(.low) : bytes == nil ? .profile(.medium) : Options.restore(bytes)
         if recovery {
+            if let bytes, prefs.data(forKey:"recoveryOptions") == nil {
+                prefs.set(bytes,forKey:"recoveryOptions")
+            }
             prefs.set(false,forKey:"usePack")
             prefs.set(false,forKey:"playing")
             storeOptions()
             note("Previous game ended unexpectedly. Low graphics and original materials restored.")
         }
+        canRestoreGraphics = prefs.data(forKey:"recoveryOptions") != nil
         refresh()
         if prefs.bool(forKey:"usePack") { importPack(packURL,install:false) }
     }
     func storeOptions() { prefs.set(try? JSONEncoder().encode(options),forKey:"options") }
+    func restoreGraphics() {
+        guard world == nil, let bytes = prefs.data(forKey:"recoveryOptions") else { return }
+        options = Options.restore(bytes)
+        storeOptions()
+        prefs.removeObject(forKey:"recoveryOptions")
+        canRestoreGraphics = false
+        note("Previous graphics restored. Original materials remain active.")
+    }
     func editOptions() {
         originalOptions = change?.before ?? options
         panel = .settings
@@ -170,13 +183,37 @@ final class Game: ObservableObject {
         files.async {
             var ids = Set<UUID>()
             for url in (try? FileManager.default.contentsOfDirectory(at:db.folder,includingPropertiesForKeys:nil)) ?? [] {
-                if let id = UUID(uuidString:String(url.lastPathComponent.prefix(36))) { ids.insert(id) }
+                if let id = UUID(uuidString:String(url.lastPathComponent.prefix(36))),
+                   [id.uuidString+".world",id.uuidString+".world.bak"].contains(url.lastPathComponent) { ids.insert(id) }
             }
             let rows = ids.map { id -> WorldInfo in
                 guard let s = db.load(id) else { return WorldInfo(id:id,name:"Unreadable save",detail:"Kept for recovery") }
                 return WorldInfo(id:id,name:s.name,detail:"\(s.terrain.kind.rawValue.capitalized) · seed \(s.terrain.seed) · \(s.edits.count) edits")
             }.sorted { $0.name < $1.name }
             DispatchQueue.main.async { self.worlds = rows }
+        }
+    }
+    func modifyWorld(_ action: @escaping (Archive) throws -> Void) {
+        guard !saving, !loading, world == nil else { return }
+        loading = true
+        let db = archive
+        files.async {
+            let result = Result { try action(db) }
+            DispatchQueue.main.async {
+                self.loading = false
+                do { try result.get(); self.status = ""; self.refresh() }
+                catch { self.note("World operation failed. "+error.localizedDescription) }
+            }
+        }
+    }
+    func importWorld(_ url: URL) {
+        modifyWorld { db in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard url.pathExtension.lowercased() == "world", let save = db.read(url) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try db.copyWorld(save)
         }
     }
     func open(_ id: UUID) {

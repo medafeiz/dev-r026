@@ -2,7 +2,8 @@ import Foundation
 import simd
 
 struct Save: Codable {
-    var version = 1
+    static let currentVersion = 2
+    var version = Save.currentVersion
     var id = UUID()
     var name: String
     var terrain: Terrain
@@ -17,7 +18,9 @@ struct Save: Codable {
     }
     var valid: Bool {
         let p = player.position
-        return version == 1 && terrain.valid && player.slots.count == 9 && (0..<9).contains(player.slot)
+        return (1...Self.currentVersion).contains(version) && name.count <= 48 && terrain.valid
+            && player.slots.count == 9 && (0..<9).contains(player.slot)
+            && player.yaw.isFinite && (-1.53...1.53).contains(player.pitch)
             && abs(p.x) < 2_000_000 && abs(p.z) < 2_000_000 && (0...285).contains(p.y)
             && abs(player.velocity) <= 32 && edits.count <= 200_000 && flow.count <= 4096
             && (0...900).contains(time) && edits.keys.allSatisfy(Self.validCell) && flow.allSatisfy(Self.validCell)
@@ -29,16 +32,21 @@ struct Save: Codable {
 
 struct Archive {
     let folder: URL
+    static let maxBytes = 24*1024*1024
+    private var recovery: URL { folder.appendingPathComponent("Recovery",isDirectory:true) }
     func path(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString+".world") }
     func read(_ url: URL) -> Save? {
-        guard let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= 24*1024*1024,
+        guard let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= Self.maxBytes,
               let bytes = try? Data(contentsOf:url), let save = try? JSONDecoder().decode(Save.self,from:bytes),
               save.valid else { return nil }
         return save
     }
     func load(_ id: UUID) -> Save? {
         for url in [path(id),path(id).appendingPathExtension("bak")] {
-            if let s = read(url), s.id == id { return s }
+            if var s = read(url), s.id == id {
+                s.version = Save.currentVersion
+                return s
+            }
         }
         return nil
     }
@@ -46,10 +54,53 @@ struct Archive {
         guard save.valid else { throw CocoaError(.fileWriteInvalidFileName) }
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         let url = path(save.id)
-        if read(url)?.id == save.id {
-            try Data(contentsOf:url).write(to:url.appendingPathExtension("bak"),options:.atomic)
+        let bytes = try JSONEncoder().encode(save)
+        guard bytes.count <= Self.maxBytes else { throw CocoaError(.fileWriteOutOfSpace) }
+        let backup = url.appendingPathExtension("bak")
+        let primary = read(url)
+        let validPrimary = primary?.id == save.id
+        let previous = validPrimary ? url : backup
+        if let old = validPrimary ? primary : read(previous), old.id == save.id {
+            let original = try Data(contentsOf:previous)
+            if old.version < save.version {
+                try FileManager.default.createDirectory(at:recovery,withIntermediateDirectories:true)
+                let preserved = recovery.appendingPathComponent("\(save.id)-v\(old.version).world")
+                if !FileManager.default.fileExists(atPath:preserved.path) {
+                    try original.write(to:preserved,options:.atomic)
+                }
+            }
+            if validPrimary { try original.write(to:backup,options:.atomic) }
         }
-        try JSONEncoder().encode(save).write(to:url,options:.atomic)
+        try bytes.write(to:url,options:.atomic)
+    }
+    func rename(_ id: UUID,to newName: String) throws {
+        let title = newName.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !title.isEmpty, var save = load(id) else { throw CocoaError(.fileReadCorruptFile) }
+        save.name = String(title.prefix(48))
+        try write(save)
+    }
+    @discardableResult func copyWorld(_ original: Save) throws -> UUID {
+        guard original.valid else { throw CocoaError(.fileReadCorruptFile) }
+        var save = original
+        save.id = UUID()
+        save.version = Save.currentVersion
+        save.name = String(save.name.prefix(41))+" • Copy"
+        try write(save)
+        return save.id
+    }
+    /// Move both generations to private recovery storage. The primary moves last,
+    /// so an interrupted operation never leaves the backup as the new active save.
+    @discardableResult func retire(_ id: UUID) throws -> URL {
+        let fm = FileManager.default
+        let destination = recovery.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        let url = path(id)
+        let items = [url.appendingPathExtension("bak"),url].filter { fm.fileExists(atPath:$0.path) }
+        guard !items.isEmpty else { throw CocoaError(.fileNoSuchFile) }
+        try fm.createDirectory(at:destination,withIntermediateDirectories:true)
+        for source in items {
+            try fm.moveItem(at:source,to:destination.appendingPathComponent(source.lastPathComponent))
+        }
+        return destination
     }
 }
 
