@@ -13,15 +13,44 @@ func limited<T: Comparable>(_ v: T, _ low: T, _ high: T) -> T { min(high, max(lo
 enum Block: UInt8, CaseIterable, Codable {
     case air, turf, earth, basalt, sand, snow, bark, leaves, grass, flower
     case water, glass, amber, copper, mirror, lamp, coral, azure, tile, obsidian
-    var name: String { String(describing: self).capitalized }
+    // 20...35 optical media. Keep IDs append-only and in sync with Surface.h.
+    case roseGlass, redGlass, goldGlass, limeGlass, greenGlass, tealGlass, cyanGlass, skyGlass
+    case blueGlass, violetGlass, purpleGlass, pinkGlass, smokeGlass, iceGlass, frostedGlass, crystal
+    case polishedSteel, brushedSteel, chalk
+    case whiteLamp, redLamp, orangeLamp, goldLamp, limeLamp, greenLamp, cyanLamp
+    case skyLamp, blueLamp, purpleLamp, pinkLamp, rgbLamp, spotLamp, beamLamp
+    var name: String {
+        if self == .lamp { return "Warm lamp" }
+        if self == .rgbLamp { return "RGB lamp" }
+        return String(describing:self).reduce(into:"") { text,c in
+            if c.isUppercase { text += " " }
+            text.append(c)
+        }.capitalized
+    }
+    var emits: Bool { self == .lamp || (39...52).contains(rawValue) }
+    var adjustable: Bool { self == .rgbLamp || self == .spotLamp || self == .beamLamp }
+    var metal: Bool { self == .copper || self == .mirror || self == .polishedSteel || self == .brushedSteel }
+    var roughness: UInt8 {
+        switch self {
+        case .mirror: return 12
+        case .copper: return 73
+        case .polishedSteel: return 24
+        case .brushedSteel: return 127
+        case .frostedGlass: return 110
+        case .water: return 25
+        case .chalk: return 246
+        default: return medium ? 18 : 211
+        }
+    }
     var group: String {
+        if emits || medium || metal || self == .chalk { return "Workshop" }
         switch self {
         case .bark, .leaves, .grass, .flower: return "Plants"
         case .glass, .amber, .copper, .mirror, .lamp, .tile: return "Workshop"
         default: return "Terrain"
         }
     }
-    var medium: Bool { self == .water || self == .glass || self == .amber }
+    var medium: Bool { self == .water || self == .glass || self == .amber || (20...35).contains(rawValue) }
     var plant: Bool { self == .grass || self == .flower }
     var cutout: Bool { plant || self == .leaves }
     func coverage(_ u: Int,_ v: Int) -> UInt8 {
@@ -47,14 +76,20 @@ enum Block: UInt8, CaseIterable, Codable {
     var rgb: UInt32 {
         [0,0x71ac54,0x926341,0x686477,0xe7c992,0xe6f6ff,0x855037,0x437938,
          0x95c946,0xffb749,0x358aad,0xccfaff,0xffae45,0xc87849,0xe2e6ef,0xffdb88,
-         0xe75448,0x3372d4,0xe3e1d9,0x292838][Int(rawValue)]
+         0xe75448,0x3372d4,0xe3e1d9,0x292838,
+         0xff837d,0xf03932,0xffdf47,0xaff743,0x32ce69,0x27c7a5,0x4deefa,0x7fbaff,
+         0x445af2,0xa173fa,0xcf54ed,0xff73c1,0x6c7382,0xd2efff,0xdedfe8,0x7fe1e8,
+         0xe5e9ef,0xa7b3c0,0xeae4de,
+         0xfffef9,0xff3825,0xff801f,0xffdf49,0xb1ff45,0x33fd65,0x36fcfc,
+         0x77bfff,0x406bff,0xba55ff,0xff54bb,0xffffff,0xffffff,0xffffff][Int(rawValue)]
     }
     var base: V3 {
         let c = rgb
         return V3(Float(c >> 16), Float((c >> 8) & 255), Float(c & 255)) / 255
     }
     var packKey: String {
-        ["air","grass_top","dirt","stone","sand","snow","log_oak","leaves_oak","tallgrass",
+        if rawValue >= 20 { return "medalight_"+String(describing:self).lowercased() }
+        return ["air","grass_top","dirt","stone","sand","snow","log_oak","leaves_oak","tallgrass",
          "flower_dandelion","water_still","glass","glass_orange","copper_block","iron_block",
          "glowstone","concrete_red","concrete_blue","quartz_block_side","obsidian"][Int(rawValue)]
     }
@@ -271,7 +306,7 @@ struct Chunk {
                         }
                         var du = V3.zero, dv = V3.zero
                         du[u] = Float(p[u]-start); dv[v] = 1
-                        let code = Float(Int(b.rawValue)*8 + face + (other.medium ? Int(other.rawValue)*256 : 0))
+                        let code = Float(Int(b.rawValue)*8 + face + (other.medium ? Int(other.rawValue)*2048 : 0))
                         let column = Int(start-origin[u]), last = spans[column]
                         if last >= 0 && vertices[last].w == code &&
                             vertices[last+2][v] == a[v] && vertices[last+2][u] == Float(p[u]) {

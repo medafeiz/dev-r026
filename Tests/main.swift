@@ -1,6 +1,18 @@
 import Foundation
 import simd
 
+precondition(Block.obsidian.rawValue == 19 && Block.beamLamp.rawValue == 52)
+for b in Block.allCases {
+    precondition(!b.packKey.isEmpty && !b.name.isEmpty && b.rgb <= 0xffffff)
+}
+var layers = Chunk(.zero)
+layers[Cell(1,5,1)] = .iceGlass
+layers[Cell(1,5,2)] = .crystal
+precondition(layers.mesh().contains {
+    (Int($0.w)>>3)&255 == Int(Block.crystal.rawValue) && Int($0.w)>>11 == Int(Block.iceGlass.rawValue)
+})
+print("PASS legacy IDs and extended optical material interface packing")
+
 var metrics = FrameMetrics()
 for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }
 precondition(metrics.summary.contains("n=300") && metrics.uploads == 200)

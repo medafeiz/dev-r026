@@ -200,7 +200,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
     Atlas atlas={tex,smp};
-    if(f.params.w>0 && code<8192) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
+    if(f.params.w>0 && code<524288) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
     float3 albedo=0;
     float3 c=skyLight(d,f,true);

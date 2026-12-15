@@ -41,7 +41,7 @@ final class Soundscape {
     func stop() { wind.stop(); effects.stop(); engine.stop() }
     func play(_ block: Block, foot: Bool = false) {
         guard engine.isRunning else { return }
-        let i = foot ? 1 : block.medium || block == .lamp ? 3 : 2
+        let i = foot ? 1 : block.medium || block.emits ? 3 : 2
         effects.scheduleBuffer(samples[i],at:nil,options:.interrupts)
     }
 }

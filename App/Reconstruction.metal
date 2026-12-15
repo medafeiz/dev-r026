@@ -26,6 +26,11 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],texture2d_array<float> t
         Surface s=material(h,-d,atlas,f);
         c=brdf(s,-d,f.sun.xyz)*sunlight(f)*visibilityMap(p,shadow,f)+s.color*s.glow;
         c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
+        // Explicit raster-only approximation for conductors without a ray path.
+        if(s.metalness>0) {
+            float3 reflected=reflect(d,s.n);
+            c+=fresnel(f0(s),dot(s.n,-d))*skyLight(reflected,f,false)*s.metalness*(1-s.rough*0.55);
+        }
         if(clearBlock(s.id)) c+=s.color*0.24;
         c=finish(c,h,d,f,shadow);
     } else c=haze(c,uint(f.medium.z),18);
@@ -79,8 +84,8 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float y=luminanceGI(g.rgb);
     float moment=y*y;
     bool changed=f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w;
-    if(f.gi.x>0 && code>0 && code<8192 && !changed && f.params.z==0 && prev.w>0.001 &&
-       all(last>0) && all(last<1) && !clearBlock((code>>3u)&31u)) {
+    if(f.gi.x>0 && code>0 && code<524288 && !changed && f.params.z==0 && prev.w>0.001 &&
+       all(last>0) && all(last<1) && !clearBlock((code>>3u)&255u)) {
         float2 pixel=last*size-0.5;
         int2 corner=int2(floor(pixel));
         float2 fraction=fract(pixel);

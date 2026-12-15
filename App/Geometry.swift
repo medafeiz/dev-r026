@@ -163,7 +163,7 @@ final class Geometry {
                 var x = V3.zero, y = V3.zero
                 x[u] = span[u]; y[v] = span[v]
                 for p in [a,a+x,a+x+y,a+x+y,a+y,a] {
-                    points.append(V4(player.position+p,Float(8192+Int(material.rawValue)*8+face)))
+                    points.append(V4(player.position+p,Float(524288+Int(material.rawValue)*8+face)))
                 }
             }
             enc.setVertexBytes(points,length:points.count*16,index:0)
@@ -199,8 +199,7 @@ func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue) thro
                 let paint = b == .flower && v>7 ? Block.grass.base : base
                 let color: [UInt8] = [paint.x,paint.y,paint.z].map { UInt8(clamping:Int($0*255)+delta) }
                 let alpha: UInt8 = b == .water ? 9 : b.medium ? 6 : b.coverage(u,v)
-                let mer: [UInt8] = [b == .mirror || b == .copper ? 255 : 0,b == .lamp ? 255 : 0,
-                                    b == .mirror ? 12 : b.medium ? 30 : b == .copper ? 73 : 211,255]
+                let mer: [UInt8] = [b.metal ? 255 : 0,b.emits ? 255 : 0,b.roughness,255]
                 slices[0] += pack.images[key*4]?.at(x,y,size) ?? (color+[alpha])
                 slices[1] += pack.images[key*4+1]?.at(x,y,size) ?? mer
                 var normal = pack.images[key*4+2]?.at(x,y,size) ?? [128,128,255,128]
