@@ -80,15 +80,15 @@ struct SettingsPanel: View {
                 }
                 toggle("Dynamic resolution",\.dynamic)
             }
-            choices("Rendered FPS",\.fps,["30","40","60","90","120","Uncapped"],Options.caps)
+            choices("Rendered FPS",\.fps,["20","30","40","60","90","120","Uncapped"],Options.caps)
             toggle("MetalFX frame interpolation",\.interpolate).disabled(!cap.interpolation)
-            Text(cap.interpolation ? "Needs display capacity for twice the rendered rate. Adds presentation latency." :
+            Text(cap.interpolation ? "Keeps interpolation on by limiting rendered FPS to half the display rate. Adds latency." :
                 "Requires iOS 26 and MetalFX interpolation support.").font(.caption)
             toggle("Extended dynamic range",\.hdr).disabled(!cap.edr)
             if !cap.edr { Text("No display headroom for HDR.").font(.caption) }
             count("View distance in chunks",\.distance,2...16)
-            toggle("Automatic thermal limits",\.automatic)
-            Text("Manual keeps your settings until critical heat or memory pressure.").font(.caption)
+            toggle("Proactive thermal pacing",\.automatic)
+            Text("Proactive mode caps at 30 FPS in fair heat. Serious heat caps at 20 FPS even in manual mode. Critical heat saves and pauses until safe.").font(.caption)
         }
     }
     @ViewBuilder private var lighting: some View {
@@ -99,11 +99,11 @@ struct SettingsPanel: View {
             DisclosureGroup("Indirect diffuse light") {
                 toggle("Ray-traced GI",\.gi)
                 if o.gi {
-                    count("Diffuse bounces",\.bounces,1...8)
+                    count("Diffuse bounces",\.bounces,2...8)
                     samples(\.giSPP,false)
                     choices("Resolution",\.giDiv,["Full","Half","Quarter"],[1,2,4])
                     slide("Range",\.giRange,1...256)
-                    slide("Intensity",\.intensity,0...4)
+                    slide("Artistic intensity",\.intensity,0...4)
                 }
                 toggle("Adaptive sampling",\.adaptive)
                 Toggle("Automatic history",isOn:Binding(get:{o.history==0},set:{game.options.history = $0 ? 0 : 12}))

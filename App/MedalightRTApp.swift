@@ -29,6 +29,7 @@ struct MedalightRTApp: App {
                     if game.world != nil { game.reduceMemory() }
                 }
                 .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { _ in game.pause() }
+                .onReceive(Timer.publish(every:1,on:.main,in:.common).autoconnect()) { _ in game.checkRecovery() }
                 .onReceive(Timer.publish(every:25,on:.main,in:.common).autoconnect()) { _ in
                     if !game.paused { game.saveWorld() }
                 }
@@ -54,7 +55,15 @@ private struct Root: View {
             if game.world != nil {
                 MetalView(game:game).id(game.session).ignoresSafeArea()
             }
-            if game.panel == .play { HUD(game:game) }
+            if let reason = game.suspension {
+                VStack(spacing:12) {
+                    Text("Rendering paused").font(.headline)
+                    Text(reason).multilineTextAlignment(.center)
+                    Text("Saving world. Will retry automatically.").font(.caption)
+                    Button("Pause menu") { game.pause() }
+                }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+            }
+            else if game.panel == .play { HUD(game:game) }
             else {
                 if game.world != nil { Color.black.opacity(0.58).ignoresSafeArea() }
                 VStack(spacing:8) {

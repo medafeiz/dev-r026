@@ -1,0 +1,47 @@
+import Foundation
+
+enum Heat: Int { case nominal, fair, serious, critical }
+
+struct RenderPlan {
+    let options: Options
+    let cap: Int
+    let trim: Bool
+    let pause: Bool
+    let limitedByHeat: Bool
+    let limitedByDisplay: Bool
+    var presentationRate: Int { cap * (options.interpolate ? 2 : 1) }
+}
+
+/// Keeps the user's requested configuration separate from temporary limits.
+struct RenderPolicy {
+    private var hotUntil = -Double.infinity
+    private var criticalUntil = -Double.infinity
+    mutating func plan(_ requested: Options, hardware: Bool, interpolation: Bool,
+                       display: Int, heat: Heat, pressure: Bool, now: Double) -> RenderPlan {
+        if heat == .serious || heat == .critical { hotUntil = now+12 }
+        if heat == .critical { criticalUntil = now+5 }
+        let hot = now < hotUntil, unsafe = now < criticalUntil
+        var o = requested
+        o.constrain(hardware:hardware)
+        o.interpolate = o.interpolate && interpolation && display >= 2
+        let ceiling = max(1,display/(o.interpolate ? 2 : 1))
+        let desired = o.fps == 0 ? display : o.fps
+        let proactive = heat == .fair && requested.automatic
+        let cap = min(desired,ceiling,hot ? 20 : proactive ? 30 : Int.max)
+        let trim = pressure || unsafe
+        if trim { o.distance = min(o.distance,2) }
+        return RenderPlan(options:o,cap:cap,trim:trim,pause:unsafe,limitedByHeat:hot || proactive,
+                          limitedByDisplay:desired > ceiling && ceiling == cap)
+    }
+}
+
+/// Bounded retries after an allocation or API error, independent of GPU timing.
+struct RetryWindow {
+    private(set) var failures = 0
+    private(set) var next = 0.0
+    mutating func failed(_ now: Double) {
+        failures += 1
+        next = now + (failures == 1 ? 1 : failures == 2 ? 4 : 15)
+    }
+    var exhausted: Bool { failures >= 3 }
+}

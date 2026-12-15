@@ -48,7 +48,7 @@ precondition(archive.load(state.id)?.edits[p] == .lamp)
 precondition(!Options.restore(Data([0])).rt)
 var o = Options.restore(try JSONEncoder().encode(Options()))
 precondition(o.bounces == 2 && o.giSPP == 1 && o.rt)
-o.constrain(hardware:false,hot:false,memory:false)
+o.constrain(hardware:false)
 precondition(!o.rt && !o.gi && !o.shadows)
 config.kind = .observatory
 let scene = config.generate(.zero,edits:[:])
@@ -94,9 +94,45 @@ var malformed = Options()
 malformed.specDiv = 0
 let encoded = try JSONEncoder().encode(malformed)
 precondition(!Options.restore(encoded).rt)
-var hot = Options.profile(.ultra)
-hot.constrain(hardware:true,hot:true,memory:false)
-precondition(!hot.rt && hot.distance == 3 && hot.output == 720)
+var legacy = Options()
+legacy.bounces = 1
+legacy.interpolate = false
+let migrated = Options.restore(try JSONEncoder().encode(legacy))
+precondition(migrated.bounces == 2 && !migrated.interpolate)
+for automatic in [false,true] {
+    var requested = Options.profile(.ultra)
+    requested.automatic = automatic
+    requested.fps = 120
+    precondition(requested.interpolate)
+    var policy = RenderPolicy()
+    func at(_ time: Double,_ heat: Heat,_ pressure: Bool = false) -> RenderPlan {
+        policy.plan(requested,hardware:true,interpolation:true,display:120,heat:heat,pressure:pressure,now:time)
+    }
+    precondition(at(0,.nominal).cap == 60)
+    let warm = at(1,.fair)
+    precondition(warm.cap == (automatic ? 30 : 60))
+    let hot = at(2,.serious)
+    precondition(hot.cap == 20 && hot.presentationRate == 40 && !hot.pause && !hot.trim)
+    precondition(hot.options.rt && hot.options.gi && hot.options.bounces == 2 && hot.options.interpolate)
+    precondition(hot.options.output == requested.output && hot.options.quality == requested.quality)
+    precondition(at(3,.nominal).cap == 20)
+    precondition(at(4,.critical).pause && at(5,.fair).pause)
+    precondition(!at(10,.nominal).pause && at(10,.nominal).cap == 20)
+    let pressure = at(20,.nominal,true)
+    precondition(pressure.trim && !pressure.pause && pressure.options.distance == 2 && pressure.cap == 60)
+    precondition(pressure.options.rt && pressure.options.interpolate && pressure.options.bounces == 2)
+    precondition(at(21,.nominal).options.distance == 6)
+    let raster = policy.plan(requested,hardware:false,interpolation:true,display:60,heat:.nominal,pressure:false,now:30)
+    precondition(!raster.options.rt && raster.options.interpolate && raster.cap == 30)
+    let native = policy.plan(requested,hardware:true,interpolation:false,display:60,heat:.nominal,pressure:false,now:31)
+    precondition(native.options.rt && !native.options.interpolate && native.cap == 60)
+    requested.interpolate = false
+    precondition(at(32,.nominal).presentationRate == 120)
+}
+var retry = RetryWindow()
+for i in 0..<3 { precondition(!retry.exhausted); retry.failed(Double(i)) }
+precondition(retry.exhausted && retry.next == 17)
+print("PASS independent thermal, pressure, display and feature policies")
 precondition(Quality.performance.scale*1080==540)
 print("PASS streaming, boundary edit persistence, finite water, thermal limits and bad settings")
 print("PASS pack parsing and rejection")

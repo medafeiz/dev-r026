@@ -81,11 +81,15 @@ private func flag(_ value: Bool) -> Float { value ? 1 : 0 }
 final class Renderer: NSObject, MTKViewDelegate {
     private let game: Game
     private var gpu: Pipelines?
+    private var preparing = false
     private var buffers: Targets?
     private var pending: MTLTexture?
     private var previous: Frame?
     private var index = 0, lastCut = -1, busy = 0, adaptive = 0
-    private var failedRT = false, expensiveFX = false
+    private var policy = RenderPolicy()
+    private var retry = RetryWindow()
+    private var stableSince = 0.0
+    private var generation = 0
     private var nextRender = 0.0
     private var applied = ""
     private var metrics = FrameMetrics()
@@ -93,14 +97,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var rendered = 0, shown = 0, generated = 0, gpuMS = 0.0, cpuMS = 0.0, fxMS = 0.0, interpMS = 0.0
     init(_ game: Game) { self.game = game }
     func prepare() {
+        guard !preparing else { return }
         guard let device = game.device else { game.fail("Metal unavailable"); return }
+        preparing = true
         let o = game.options, pack = game.pack, hardware = game.features.hardware
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
             let result = Result { try Pipelines(device,o,pack,hardware) }
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.preparing = false
                 do { self.gpu = try result.get() }
-                catch { self.game.fail(error.localizedDescription) }
+                catch { self.stop(error.localizedDescription) }
             }
         }
     }
@@ -200,18 +207,39 @@ final class Renderer: NSObject, MTKViewDelegate {
         try run(p.post,[t.history[i],t.guides[i],t.motion,dest])
         if !t.auxiliary.isEmpty { try run(p.guides,[p.atlas,t.depth,t.codes]+t.auxiliary) }
     }
+    private func stop(_ reason: String) {
+        guard game.world != nil else { return }
+        generation += 1
+        previous = nil; pending = nil
+        #if !targetEnvironment(simulator)
+        gpu?.geometry.invalidateAcceleration()
+        #endif
+        let now = CACurrentMediaTime()
+        retry.failed(now)
+        stableSince = 0
+        if retry.exhausted {
+            game.fail("Retry limit reached. "+reason)
+            retry = RetryWindow()
+        } else {
+            game.suspend("Renderer retry \(retry.failures) · "+reason,seconds:retry.next-now)
+        }
+    }
     private func submit(_ cb: MTLCommandBuffer, _ stage: Int) {
-        cb.addCompletedHandler { [weak self] command in
+        let token = generation
+        cb.addCompletedHandler { [weak self, retained = buffers] command in
+            _ = retained
             let elapsed = (command.gpuEndTime-command.gpuStartTime)*1000
             let reason = command.error?.localizedDescription
             DispatchQueue.main.async {
                 guard let self else { return }
                 if stage==0 { self.busy -= 1 }
-                if let reason { self.game.fail(reason); return }
+                guard token == self.generation else { return }
+                if let reason { self.buffers = nil; self.stop(reason); return }
                 switch stage {
                 case 0: self.gpuMS = elapsed; self.rendered += 1
                 case 1: self.fxMS = elapsed
-                default: self.interpMS = elapsed
+                case 2: self.interpMS = elapsed
+                default: break
                 }
             }
         }
@@ -238,33 +266,41 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         #endif
         cmd.present(drawable)
-        cmd.commit()
+        submit(cmd,3)
     }
     func draw(in view: MTKView) {
+        if gpu == nil && !game.paused { prepare(); return }
         guard !game.paused, let world = game.world, let p = gpu, let device = game.device,
               view.bounds.height>0, view.bounds.width>0 else { return }
+        let now = CACurrentMediaTime()
+        let state = ProcessInfo.processInfo.thermalState
+        let maxHz = view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond
+        let plan = policy.plan(game.options,hardware:game.features.hardware,
+            interpolation:game.features.interpolation,display:maxHz,heat:Heat(rawValue:state.rawValue) ?? .critical,
+            pressure:game.pressure,now:now)
+        if plan.trim { world.stream(plan.options.distance); p.geometry.trim(world) }
+        if plan.pause {
+            pending = nil
+            game.suspend("Critical temperature. Cooling down.",seconds:5)
+            return
+        }
         if let frame = pending, lastCut == game.cut {
             pending = nil; present(frame,view,p,generated:false)
             return
         }
         pending = nil
         guard busy<2 else { metrics.backPressure(); return }
-        let now = CACurrentMediaTime()
-        let state = ProcessInfo.processInfo.thermalState
-        var o = game.options
-        let hardware = game.features.hardware && !failedRT && p.rt != nil
-        o.constrain(hardware:hardware,hot:state.rawValue>=2,memory:game.pressure || state == .critical)
+        var o = plan.options
+        if o.rt && p.rt == nil { stop("Ray-tracing pipeline unavailable"); return }
         if p.photons == nil { o.caustics = min(1,o.caustics) }
         o.hdr = o.hdr && game.features.edr
-        let maxHz = view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond
-        let cap = o.fps == 0 ? maxHz : min(maxHz,o.fps)
+        let cap = plan.cap
         if now+0.001 < nextRender && lastCut == game.cut { return }
         // Carry display-link rounding error across non-divisor caps such as 90 on 120 Hz.
         nextRender = max(now-0.9/Double(maxHz),nextRender) + 1/Double(cap)
         let interval = now-then
         let dt = min(0.1,Float(interval))
         then = now
-        o.interpolate = o.interpolate && !expensiveFX && maxHz>=cap*2
         if o.dynamic && adaptive>0 && o.scaling != .off {
             let levels = Quality.allCases
             o.quality = levels[min(levels.count-1,(levels.firstIndex(of:o.quality) ?? 0)+adaptive)]
@@ -276,9 +312,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let dims = Dimensions(o,Float(view.bounds.width/view.bounds.height),game.features)
         do {
             if buffers?.size != dims {
-                buffers = nil
+                guard busy == 0 else { return }
+                let replacement = try Targets(device,dims)
+                buffers = replacement
                 previous = nil
-                buffers = try Targets(device,dims)
                 view.drawableSize = CGSize(width:dims.outWidth,height:dims.outHeight)
                 (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = o.hdr
                 fxMS = 0; interpMS = 0
@@ -294,24 +331,21 @@ final class Renderer: NSObject, MTKViewDelegate {
             lastCut = game.cut
             let scene = p.geometry
             let uploading = !world.ready.isEmpty
-            guard scene.ingest(world) else { game.reduceMemory(); return }
-            let rebuild = scene.invalid
+            guard scene.ingest(world) else { game.reduceMemory(); stop("Geometry allocation failed"); return }
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
-            do {
-                if !(try scene.update(cb,enabled:o.rt)) { o.constrain(hardware:false,hot:false,memory:false) }
-            } catch {
-                failedRT = true
-                game.note("Acceleration structure unavailable. "+error.localizedDescription)
-                o.constrain(hardware:false,hot:false,memory:false)
+            let ready = try scene.update(cb,enabled:o.rt)
+            if o.rt && !ready {
+                submit(cb,4)
+                return
             }
             #else
             scene.invalid = false
             #endif
             let player = world.save.player, eye = player.camera(world.read)
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
-            let reset = uniformReset || rebuild || (previous?.params.w ?? 0) != flag(o.path)
-                || simd_distance(oldPosition,eye)>3 || (previous?.gi.y ?? 0) != o.giSPP
+            let reset = uniformReset || (previous?.params.w ?? 0) != flag(o.path)
+                || simd_distance(oldPosition,eye)>3
             let (uniform,camera) = uniforms(world.save,eye,world,t,o,dt,reset)
             let i = index%2
             try encode(p,t,cb,o,uniform,player,eye,i)
@@ -350,6 +384,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             if uniformReset { metrics = FrameMetrics() }
             metrics.record(uniformReset ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploading)
             previous = uniform; index += 1
+            if stableSince == 0 { stableSince = now }
+            if now-stableSince >= 10 && retry.failures > 0 { retry = RetryWindow() }
             let elapsed = now-start
             if elapsed>=1 {
                 let r = Int((Double(rendered)/elapsed).rounded())
@@ -372,13 +408,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let info = "\(r) rendered · \(presentation)\n\(ms)\n\(label)\n" +
                     "\(world.chunks.count) loaded · \(scene.meshes.count) drawn · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
                     "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
-                    "Active \(o.distance) chunks · GI \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)"
+                    "Active \(o.distance) chunks · GI \(o.gi ? o.bounces : 0)b \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)\n" +
+                    "FG requested \(game.options.interpolate) · active \(t.generated != nil) · render cap \(cap)"
                 var notices: [String] = []
                 if o.rt != game.options.rt { notices.append("RT inactive") }
                 if !game.features.hardware && game.options.rt { notices.append("Needs Apple9 ray tracing") }
-                if o.output != game.options.output || o.fps != game.options.fps { notices.append("Thermal or memory limits · \(o.output)p") }
+                if plan.limitedByHeat { notices.append("Thermal pacing · \(cap) FPS") }
+                if plan.limitedByDisplay { notices.append("Display pacing · \(cap) FPS") }
+                if game.pressure { notices.append("Memory warning · trimming distant chunks") }
                 if o.hdr != game.options.hdr { notices.append("SDR only") }
-                if game.options.interpolate && t.generated == nil { notices.append("Interpolation unavailable at this load or cap") }
+                if game.options.interpolate && t.generated == nil { notices.append("MetalFX interpolation unsupported by OS or device") }
                 if o.distance != game.options.distance || o.quality != game.options.quality || o.giSPP != game.options.giSPP ||
                    t.mode == "Linear fallback" || (game.options.scaling != .off && dims.mode == .off) || (game.options.scaling == .temporal && !t.jittered) {
                     notices.append(label+" · GI \(o.giSPP) spp")
@@ -390,14 +429,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                     game.record(info+"\n"+metrics.summary+"\n"+game.warning)
                 }
                 let budget = 1000/Double(cap)
-                if interpMS>budget*0.45 { expensiveFX = true }
                 let work = gpuMS+fxMS+interpMS
                 if work>budget*1.08 { adaptive = min(2,adaptive+1) }
                 if work<budget*0.67 { adaptive = max(0,adaptive-1) }
                 start = now; rendered = 0; shown = 0; generated = 0
             }
         } catch {
-            if !game.pressure { game.reduceMemory() } else { game.fail(error.localizedDescription) }
+            if error.localizedDescription.contains("allocation") || error.localizedDescription.contains("geometry limit") {
+                game.reduceMemory()
+            }
+            stop(error.localizedDescription)
         }
     }
 }

@@ -73,8 +73,11 @@ final class Game: ObservableObject {
     @Published var active = true
     var pad = Controls()
     var cut = 0
-    var pressure = false
-    var paused: Bool { panel != .play || !active }
+    private var pressureUntil = 0.0
+    private var resumeAfter = 0.0
+    @Published private(set) var suspension: String?
+    var pressure: Bool { CACurrentMediaTime() < pressureUntil }
+    var paused: Bool { panel != .play || !active || suspension != nil }
     var logs: URL { folder.appendingPathComponent("Medalight.log") }
     private var packURL: URL { URL.applicationSupportDirectory.appendingPathComponent("User.mcpack") }
     private let prefs = UserDefaults.standard
@@ -136,6 +139,7 @@ final class Game: ObservableObject {
     }
     func start(_ save: Save) {
         status = ""; warning = ""; stats = ""
+        suspension = nil
         let map = World(save)
         map.stepped = { [weak self] in self?.audio.play($0,foot:true) }
         world = map; session = UUID()
@@ -171,11 +175,13 @@ final class Game: ObservableObject {
         if saveTask != .invalid { UIApplication.shared.endBackgroundTask(saveTask); saveTask = .invalid }
     }
     func resume() {
+        guard suspension == nil else { return }
         cut += 1; pad = Controls(); panel = .play
         prefs.set(true,forKey:"playing")
         if options.sound { audio.start() }
     }
     func pause() {
+        suspension = nil
         if world != nil {
             if panel == .play { panel = .pause }
             pad = Controls(); audio.stop(); saveWorld()
@@ -184,16 +190,35 @@ final class Game: ObservableObject {
     }
     func fail(_ reason: String) {
         pause()
-        options = .profile(.low); storeOptions()
-        original()
-        note("Renderer stopped. Safe settings restored. "+reason)
-        world = nil; panel = .worlds
-        refresh()
+        note("Rendering paused. Settings and world preserved. "+reason)
     }
     func reduceMemory() {
-        if pressure { fail("Memory limit reached"); return }
-        pressure = true; cut += 1
-        note("Memory pressure. Reduced graphics and streaming range.")
+        let repeated = pressure
+        pressureUntil = CACurrentMediaTime()+20
+        world?.stream(2)
+        if repeated && panel == .play { suspend("Repeated memory warning",seconds:20) }
+        else { record("Memory warning. Trimming distant chunks for 20 seconds.") }
+    }
+    func suspend(_ reason: String, seconds: Double) {
+        guard panel == .play else { return }
+        resumeAfter = max(resumeAfter,CACurrentMediaTime()+seconds)
+        if suspension == nil {
+            pad = Controls(); audio.stop(); saveWorld()
+            prefs.set(false,forKey:"playing")
+        }
+        suspension = reason
+        record(reason)
+    }
+    func checkRecovery() {
+        guard active, suspension != nil else { return }
+        let now = CACurrentMediaTime()
+        if ProcessInfo.processInfo.thermalState == .critical {
+            resumeAfter = max(resumeAfter,now+5)
+        } else if now >= resumeAfter {
+            suspension = nil
+            resume()
+            record("Resuming requested settings")
+        }
     }
     func importPack(_ url: URL,install: Bool = true) {
         loading = true

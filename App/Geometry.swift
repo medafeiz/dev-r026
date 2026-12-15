@@ -33,10 +33,14 @@ final class Geometry {
     #endif
     let device: MTLDevice
     init(_ d: MTLDevice) { device = d }
+    func trim(_ world: World) {
+        for key in meshes.keys where world.chunks[key] == nil {
+            meshes[key] = nil
+            invalid = true
+        }
+    }
     func ingest(_ world: World) -> Bool {
-        let count = meshes.count
-        meshes = meshes.filter { world.chunks[$0.key] != nil }
-        if count != meshes.count { invalid = true }
+        trim(world)
         if !world.ready.isEmpty {
             let (key,data) = world.ready[0]
             if data.isEmpty { meshes[key] = nil }
@@ -50,6 +54,11 @@ final class Geometry {
         return true
     }
     #if !targetEnvironment(simulator)
+    func invalidateAcceleration() {
+        scene = nil
+        for m in meshes.values { m.blas = nil }
+        invalid = true
+    }
     private func build(_ descriptor: MTLAccelerationStructureDescriptor,
                        _ cb: MTLCommandBuffer) throws -> MTLAccelerationStructure {
         let sizes = device.accelerationStructureSizes(descriptor:descriptor)

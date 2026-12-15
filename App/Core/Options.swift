@@ -23,14 +23,14 @@ struct Options: Codable {
     var interfaces = 4, caustics = 1
     var shadowSPP = 1, shadowRange: Float = 64, sunSize: Float = 0.53, colored = true
     var radius: Float = 2, aoSPP = 2
-    var scaling = Scaling.spatial, quality = Quality.performance, output = 1080, dynamic = false, interpolate = false
+    var scaling = Scaling.spatial, quality = Quality.performance, output = 1080, dynamic = false, interpolate = true
     var fps = 30, distance = 4, automatic = true, debug = false
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0
     var bloom = true, motion = false, focus = false, vignette = true, grain = false, hdr = false
     var normals = true, parallax = false, linear = false, mip = true, aniso = 1
     var fov: Float = 85, sensitivity: Float = 1, size: Float = 1, left = false, sound = true
     static let rates: [Float] = [0.25,0.5,1,2,4,8,16]
-    static let caps = [30,40,60,90,120,0]
+    static let caps = [20,30,40,60,90,120,0]
     static func profile(_ preset: Preset) -> Options {
         var o = Options()
         o.preset = preset
@@ -48,7 +48,7 @@ struct Options: Codable {
         return o
     }
     static func restore(_ data: Data?) -> Options {
-        guard let data, let o = try? JSONDecoder().decode(Self.self,from:data),
+        guard let data, var o = try? JSONDecoder().decode(Self.self,from:data),
               (1...8).contains(o.bounces), (1...4).contains(o.specBounces),
               rates.contains(o.giSPP), rates.dropLast().contains(o.specSPP),
               [1,2,4].contains(o.giDiv), [1,2,4].contains(o.specDiv),
@@ -59,14 +59,13 @@ struct Options: Codable {
               (0...4).contains(o.intensity), (0...5).contains(o.sunSize), (0.1...10).contains(o.radius),
               (0.1...8).contains(o.exposure), [o.giRange,o.specRange,o.shadowRange].allSatisfy({ (1...256).contains($0) }),
               [o.caustics,o.clouds,o.tone].allSatisfy({ (0...2).contains($0) }) else { return .profile(.low) }
+        // Migrate Phase 1 single-bounce configurations without losing other choices.
+        o.bounces = max(2,o.bounces)
         return o
     }
-    mutating func constrain(hardware: Bool, hot: Bool, memory: Bool) {
+    mutating func constrain(hardware: Bool) {
         rt = rt && hardware
-        if memory || (automatic && hot) {
-            distance = min(3,distance); output = 720; fps = 30; interpolate = false
-            rt = false; quality = .performance
-        }
+        bounces = limited(bounces,2,8)
         if !rt { path = false; gi = false; reflections = false; transmission = false; shadows = false; ao = false }
         if !transmission { caustics = 0 }
         if gi { ao = false }

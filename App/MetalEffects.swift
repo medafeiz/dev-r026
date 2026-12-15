@@ -8,8 +8,10 @@ struct Features {
     var edr = false, metal4 = false
     init(_ d: MTLDevice?) {
         guard let d else { return }
-        #if canImport(MetalFX)
+        #if !targetEnvironment(simulator)
         hardware = d.supportsRaytracing && d.supportsFamily(.apple9)
+        #endif
+        #if canImport(MetalFX)
         spatial = MTLFXSpatialScalerDescriptor.supportsDevice(d)
         temporal = MTLFXTemporalScalerDescriptor.supportsDevice(d)
         edr = UIScreen.main.potentialEDRHeadroom > 1
@@ -149,15 +151,22 @@ final class Targets {
         size = s
         let w = s.width, h = s.height
         func make(_ format: MTLPixelFormat = .rgba16Float) throws -> MTLTexture { try targetTexture(device,format,w,h) }
+        // Allocate interpolation and both full-resolution color frames before
+        // optional scaler auxiliaries or any expandable scene geometry.
+        #if canImport(MetalFX)
+        if #available(iOS 26.0,*), s.generate {
+            interpolator = try checked(Interpolation(device,s),"MetalFX interpolation creation failed")
+        }
+        #endif
+        output = try (0..<(s.generate ? 2 : 1)).map { _ in
+            try targetTexture(device,.rgba16Float,s.outWidth,s.outHeight)
+        }
         depth = try make(.depth32Float); codes = try make(.r32Float)
         shadow = try targetTexture(device,.depth32Float,1536,1536)
         raw = try make(); gi = try make(); spec = try make()
         motion = try make(.rg16Float)
         history = try [make(),make()]; guides = try [make(),make()]
         local = try make()
-        output = try (0..<(s.generate ? 2 : 1)).map { _ in
-            try targetTexture(device,.rgba16Float,s.outWidth,s.outHeight)
-        }
         #if canImport(MetalFX)
         if s.mode == .temporal {
             let ratio = Float(s.outHeight)/Float(h)
@@ -183,7 +192,6 @@ final class Targets {
             d.colorProcessingMode = .linear
             spatial = d.makeSpatialScaler(device:device)
         }
-        if #available(iOS 26.0,*), s.generate { interpolator = Interpolation(device,s) }
         #endif
     }
     #if canImport(MetalFX)
