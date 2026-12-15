@@ -34,7 +34,7 @@ private final class DiffuseMeasurement {
     private static let count = 4096
     private var recorded = false
     private var lastBin = -1
-    private var stats = TemporalVariance()
+    private var stats = TemporalVariance(), filtered = TemporalVariance()
     init(_ d: MTLDevice,_ library: MTLLibrary) throws {
         paths = try d.makeComputePipelineState(function:checked(library.makeFunction(name:"measureDiffuse")))
         receiver = try d.makeComputePipelineState(function:checked(library.makeFunction(name:"measureReceiver")))
@@ -75,6 +75,7 @@ private final class DiffuseMeasurement {
         cb.addCompletedHandler { [weak self,output] command in
             guard command.status == .completed else { return }
             let sample = output.contents().advanced(by:offset).load(as:V4.self)
+            let resolved = output.contents().advanced(by:offset+16).load(as:V4.self)
             if first {
                 let values = output.contents().bindMemory(to:V4.self,capacity:n)
                 var mean = V4.zero, valid = 0
@@ -97,11 +98,14 @@ private final class DiffuseMeasurement {
                     if self.lastBin>=0 {
                         let phase = self.lastBin<6 ? "stationary" : "moving"
                         game.record("T04 \(phase) \(self.lastBin*10)s · receiver linear GI before spatial filter · "+self.stats.summary)
+                        game.record("T04 \(phase) \(self.lastBin*10)s · receiver linear GI after spatial filter · "+self.filtered.summary)
                     }
-                    self.lastBin = bin; self.stats = TemporalVariance()
+                    self.lastBin = bin; self.stats = TemporalVariance(); self.filtered = TemporalVariance()
                 }
                 let luma = simd_dot(sample,V4(0.2126,0.7152,0.0722,0))
                 self.stats.add(sample.w>0 ? Double(luma) : -1)
+                let post = simd_dot(resolved,V4(0.2126,0.7152,0.0722,0))
+                self.filtered.add(resolved.w>0 ? Double(post) : -1)
             }
         }
     }
@@ -179,7 +183,7 @@ private final class Pipelines {
         #if targetEnvironment(simulator)
         if CommandLine.arguments.contains("--observatory") {
             let test = try kernel("verifySampling")
-            let output = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
+            let output = try checked(device.makeBuffer(length:32*16,options:.storageModeShared))
             let plant = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let command = try checked(queue.makeCommandBuffer())
             let encoder = try checked(command.makeComputeCommandEncoder())
@@ -190,12 +194,16 @@ private final class Pipelines {
             encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
             encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
-            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:16)
+            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:32)
             let wind = plant.contents().bindMemory(to:V4.self,capacity:16)
             var moving = false
             for x in 0..<16 {
                 let expected = SIMD4<UInt32>(4,x==0 || x==15 ? 2 : 4,1,0)
                 guard counts[x] == expected else { throw RenderFailure("Unexpected peripheral sample rate") }
+                let hits: UInt32 = x%2==1 && (x/4)%2==1 ? 1 : 0
+                guard counts[x+16] == SIMD4<UInt32>(hits,4,4,4) else {
+                    throw RenderFailure("Sparse sampling or surface rejection mismatch")
+                }
                 let v = wind[x]
                 guard v.x==0 && v.z==0 && v.w==0 && abs(v.y)<0.18 else { throw RenderFailure("Invalid wind displacement") }
                 if abs(v.y-wind[0].y)>0.04 { moving = true }
@@ -267,6 +275,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     #if targetEnvironment(simulator)
                     if CommandLine.arguments.contains("--observatory") {
                         self.game.record("T11 Metal sample budgets passed · center 4 · edge 2 · minimum 1 · disabled 0")
+                        self.game.record("T04 Metal sample positions and depth rejection passed")
                         self.game.record("T12 Metal wind passed · rooted plants, moving tips, static stone and distant cutoff")
                     }
                     #endif

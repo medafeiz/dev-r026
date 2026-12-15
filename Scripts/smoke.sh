@@ -46,6 +46,7 @@ grep -Fq "T03 injected failure restored settings, targets and next frame $probe"
 grep -Fq "$camera" simulator.log
 grep -Fq 'Raster' simulator.log
 grep -Fq 'T11 Metal sample budgets passed' simulator.log
+grep -Fq 'T04 Metal sample positions and depth rejection passed' simulator.log
 grep -Fq 'T12 Metal wind passed' simulator.log
 cp "$data"/Documents/Medalight-*.png photo.png
 sips -g pixelHeight -g pixelWidth photo.png

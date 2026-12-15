@@ -154,22 +154,6 @@ kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(
     out[i]=float4(dot(direct,luma),dot(path.first,luma),dot(path.total-path.first,luma),dot(path.total,luma));
 }
 
-kernel void measureReceiver(constant Frame &f [[buffer(0)]],device float4 *out [[buffer(2)]],
-                            texture2d<float,access::read> history [[texture(0)]],
-                            texture2d<float,access::read> guides [[texture(1)]],
-                            texture2d<float,access::read> albedo [[texture(2)]],uint i [[thread_position_in_grid]]) {
-    float3 receiver=float3(2.5,34.5,-4);
-    float4 h=f.clip*float4(receiver,1);
-    float2 uv=project(h);
-    out[i]=-1;
-    if(h.w<=0 || any(uv<0) || any(uv>=1)) return;
-    uint2 pixel=uint2(uv*float2(history.get_width(),history.get_height()));
-    float4 meta=guides.read(pixel);
-    if((uint(meta.x)>>3u)!=38u || abs(meta.w-distance(receiver,f.eye.xyz))>0.08f) return;
-    float4 sampleGI=history.read(pixel);
-    out[i]=float4(sampleGI.rgb*albedo.read(pixel).rgb,sampleGI.w);
-}
-
 float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
               constant Frame &f,thread uint &seed) {
     float3 throughput=1, sum=0;
@@ -301,8 +285,9 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         c=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
         float4 diffuseConfig=f.gi;
         diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
-        int ng=sampleBudget(diffuseConfig,tid,uint(f.params.x));
-        int nr=sampleBudget(f.spec,tid,uint(f.params.x));
+        float z=depth.read(tid);
+        int ng=guidedBudget(diffuseConfig,tid,uint(f.params.x),code,z,codes,depth);
+        int nr=s.rough<=f.limits.y ? guidedBudget(f.spec,tid,uint(f.params.x),code,z,codes,depth) : 0;
         float3 cameraWeight=exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
         if(ng>0 && peak(albedo)>0) {

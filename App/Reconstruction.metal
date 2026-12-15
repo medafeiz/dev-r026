@@ -104,25 +104,46 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
         result.w+=sampleBudget(float4(0,1,1,0),q,i);
     }
     counts[tid]=result;
+    uint4 check=0;
+    for(uint i=0;i<4;i++) {
+        float4 quarter=float4(2,0.25,2,0),halfRate=float4(2,0.5,2,0);
+        uint2 location=uint2(tid%4,tid/4);
+        uint2 q=sampleOwner(quarter,location,i);
+        check.x+=uint(sampleBudget(quarter,location,i));
+        check.y+=uint(sampleBudget(quarter,q,i));
+        check.z+=uint(sampleBudget(halfRate,q,i));
+        check.w+=uint(sameLayer(8,0.98,8,0.9801) && !sameLayer(8,0.98,8,0.99) &&
+                      !sameLayer(8,0.98,9,0.98));
+    }
+    counts[16+tid]=check;
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),
         sway(8,float3(0.5,1.95,0.5),normal,wind),sway(8,float3(65,1.95,0.5),normal,wind),
         sway(3,float3(0.5,1.95,0.5),normal,wind));
 }
-float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint code,float z,float4 config) {
+float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint code,float z,float4 config,
+                    uint frame,bool glossy) {
     if(config.x==0||code==0) return 0;
     int step=int(config.z);
     if(step==1 && config.y>=1) return image.read(tid);
+    float4 center=image.read(tid);
+    if(center.a>0 && (glossy || sampleBudget(config,tid,frame)==0)) return center;
     int2 start=int2(tid)/step*step+step/2;
     float4 sum=0;
     for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
         int2 p=start+int2(x,y)*step;
         if(any(p<0)||any(p>=int2(image.get_width(),image.get_height()))) continue;
         uint2 q=uint2(p);
-        if(uint(codes.read(q).r)!=code) continue;
-        float w=1/(1+length(float2(q)-float2(tid))+abs(depth.read(q)-z)*2000);
-        sum+=w*image.read(q);
+        float oz=depth.read(q);
+        if(!sameLayer(code,z,uint(codes.read(q).r),oz)) continue;
+        float4 tap=image.read(q);
+        if(tap.a<=0) continue;
+        float2 delta=(float2(q)-float2(tid))/float(step);
+        float spatial=dot(delta,delta);
+        float w=1/(1+spatial+abs(oz-z)*2000);
+        if(glossy) w/=0.075f+spatial;
+        sum+=w*tap;
     }
     return sum.a>0 ? float4(sum.rgb/sum.a,1) : float4(0);
 }
@@ -156,11 +177,11 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float2 key=float2(code&2047u,code>>11u);
 
     // Direct, transmission, sky and glossy radiance stay on the current frame.
-    float3 reflected=gatherSparse(spec,codes,depth,tid,code,z,f.spec).rgb;
+    float3 reflected=gatherSparse(spec,codes,depth,tid,code,z,f.spec,uint(f.params.x),true).rgb;
     direct.write(float4(raw.read(tid).rgb+reflected,1),tid);
     float4 diffuseConfig=f.gi;
     diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
-    float4 g=gatherSparse(gi,codes,depth,tid,code,z,diffuseConfig);
+    float4 g=gatherSparse(gi,codes,depth,tid,code,z,diffuseConfig,uint(f.params.x),false);
     float y=luminanceGI(g.rgb);
     float moment=y*y;
     bool changed=f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w;
@@ -234,6 +255,25 @@ static inline float3 smoothGI(Input history,Input guide,uint2 tid,int2 high,floa
         w+=weight;
     }
     return sum/max(w,1e-5f);
+}
+
+kernel void measureReceiver(constant Frame &f [[buffer(0)]],device float4 *out [[buffer(2)]],
+                            texture2d<float,access::read> history [[texture(0)]],
+                            texture2d<float,access::read> guides [[texture(1)]],
+                            texture2d<float,access::read> albedo [[texture(2)]],uint i [[thread_position_in_grid]]) {
+    float3 receiver=float3(2.5,34.5,-4);
+    float4 h=f.clip*float4(receiver,1);
+    float2 uv=project(h);
+    out[0]=-1; out[1]=-1;
+    if(h.w<=0 || any(uv<0) || any(uv>=1)) return;
+    uint2 pixel=uint2(uv*float2(history.get_width(),history.get_height()));
+    float4 meta=guides.read(pixel);
+    if((uint(meta.x)>>3u)!=38u || abs(meta.w-distance(receiver,f.eye.xyz))>0.08f) return;
+    float4 sampleGI=history.read(pixel);
+    float3 modulation=albedo.read(pixel).rgb;
+    int2 high=int2(history.get_width(),history.get_height())-1;
+    out[0]=float4(sampleGI.rgb*modulation,sampleGI.w);
+    out[1]=float4(smoothGI(history,guides,pixel,high,meta)*modulation,sampleGI.w);
 }
 
 kernel void postprocess(constant Frame &f [[buffer(0)]],Input filtered [[texture(0)]],

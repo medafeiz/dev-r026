@@ -21,13 +21,30 @@ static inline float peripheralRate(float2 uv,float rate,bool enabled) {
     float2 v=uv*2-1;
     return enabled && dot(v,v)>0.72f ? max(0.25f,rate*0.5f) : rate;
 }
-static inline int sampleBudget(float4 config,uint2 tid,uint frame) {
-    if(config.x==0) return 0;
+// The four phases cover every 2x2 group, including the quarter-rate
+// pattern. Half rate is a superset so neighboring rate bands agree.
+static inline uint2 sampleOwner(float4 config,uint2 tid,uint frame) {
     uint div=uint(config.z);
-    if(any(tid%div!=uint2(div/2))) return 0;
-    uint period=uint(max(1.f,1/config.y));
-    if(((tid.x/div+3*(tid.y/div)+frame)%period)!=0) return 0;
-    return int(max(1.f,config.y));
+    uint2 cell=tid/div;
+    if(config.y<0.5f) cell=(cell&~1u)+uint2((frame^(frame>>1u))&1u,(frame>>1u)&1u);
+    else if(config.y<1) cell.x=(cell.x&~1u)+((frame^cell.y)&1u);
+    return cell*div+div/2u;
+}
+static inline int sampleBudget(float4 config,uint2 tid,uint frame) {
+    return config.x>0 && all(sampleOwner(config,tid,frame)==tid) ? int(max(1.f,config.y)) : 0;
+}
+static inline bool sameLayer(uint code,float z,uint other,float oz) {
+    return code==other && abs(z-oz)<=max(0.000015f,(1-z)*0.065f);
+}
+static inline int guidedBudget(float4 config,uint2 tid,uint frame,uint code,float z,
+                               texture2d<float,access::read> codes,depth2d<float> depth) {
+    if(config.x==0) return 0;
+    uint2 q=sampleOwner(config,tid,frame);
+    if(all(q==tid)) return int(max(1.f,config.y));
+    // An undersampled silhouette cannot borrow a different surface. Trace
+    // one current-frame path locally rather than leaving a permanent hole.
+    if(any(q>=uint2(codes.get_width(),codes.get_height()))) return 1;
+    return sameLayer(code,z,uint(codes.read(q).r),depth.read(q)) ? 0 : 1;
 }
 struct Hit { float3 p; uint code; float t; };
 struct Surface {
