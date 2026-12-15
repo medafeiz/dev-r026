@@ -1,6 +1,25 @@
 import Foundation
 import simd
 
+/// Calibration starts only with the reference terrain resident. Exclude
+/// time spent paused or in the background from the repeatable route.
+struct ProbeClock {
+    private var previous: Double?
+    private var cut = -1
+    private(set) var seconds: Double?
+    mutating func advance(_ now: Double,ready: Bool,view: Int) {
+        guard seconds != nil || ready else { return }
+        let dt = view == cut ? max(0,now-(previous ?? now)) : 0
+        seconds = (seconds ?? 0)+dt
+        previous = now
+        cut = view
+    }
+    var phase: String {
+        guard let seconds else { return "Loading reference scene" }
+        return (seconds<60 ? "Stationary" : "Moving")+" · \(Int(seconds)) s"
+    }
+}
+
 /// Development-only repeatable Observatory camera. Does not write a player transform.
 struct CameraProbe {
     static let receiver = V3(2.5,34.5,-4)

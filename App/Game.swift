@@ -134,14 +134,19 @@ final class Game: ObservableObject {
     private(set) var measuring = false
     private(set) var measuringDiffuse = false
     private var preProbeOptions: Options?
-    func beginProbe(diffuse: Bool = false) {
+    private var probeFile: URL?
+    func beginProbe(diffuse: Bool = false,interpolate: Bool? = nil) {
         guard world == nil else { return }
         measuring = true
         measuringDiffuse = diffuse
+        probeFile = folder.appendingPathComponent("Medalight-Validation-"+UUID().uuidString+".log")
         preProbeOptions = options
         options = Options()
         options.debug = true; options.adaptive = false
-        options.interpolate = !CommandLine.arguments.contains("--probe-no-fg")
+        options.interpolate = interpolate ?? !CommandLine.arguments.contains("--probe-no-fg")
+        record("Validation · original materials · \(device?.name ?? "No Metal device") · OS \(UIDevice.current.systemVersion)")
+        record("RT available \(features.hardware) · interpolation available \(features.interpolation) · interpolation requested \(options.interpolate)")
+        if let data = try? JSONEncoder().encode(options) { record(String(decoding:data,as:UTF8.self)) }
         if diffuse {
             start(CameraProbe.diffuseRoom())
             record("T04 baffled room seed 404 · 60s static and 30s motion loop · 2 diffuse bounces")
@@ -159,7 +164,7 @@ final class Game: ObservableObject {
     @Published private(set) var suspension: String?
     var pressure: Bool { CACurrentMediaTime() < pressureUntil }
     var paused: Bool { panel != .play || !active || suspension != nil }
-    var logs: URL { folder.appendingPathComponent("Medalight.log") }
+    var logs: URL { probeFile ?? folder.appendingPathComponent("Medalight.log") }
     private var packURL: URL { URL.applicationSupportDirectory.appendingPathComponent("User.mcpack") }
     private let prefs = UserDefaults.standard
     @Published private(set) var saving = false
@@ -226,6 +231,8 @@ final class Game: ObservableObject {
         pause()
         if let change { options = change.before; self.change = nil }
         if measuring {
+            record("End validation")
+            probeFile = nil
             measuring = false; measuringDiffuse = false
             options = preProbeOptions ?? .profile(.medium)
             preProbeOptions = nil
@@ -237,10 +244,30 @@ final class Game: ObservableObject {
         record(text)
     }
     func record(_ text: String) {
-        let path = logs
+        let path = logs, validation = probeFile != nil
         files.async {
+            let line = Data("\(Date())  \(text)\n".utf8)
+            if validation {
+                do {
+                    if !FileManager.default.fileExists(atPath:path.path) {
+                        try line.write(to:path,options:.withoutOverwriting)
+                    } else {
+                        let handle = try FileHandle(forWritingTo:path)
+                        defer { try? handle.close() }
+                        if try handle.seekToEnd()<4*1024*1024 { try handle.write(contentsOf:line) }
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        if self.probeFile == path {
+                            self.probeFile = nil
+                            self.fail("Could not save the validation log. "+error.localizedDescription)
+                        }
+                    }
+                }
+                return
+            }
             var old = (try? Data(contentsOf:path)) ?? Data()
-            old.append(Data("\(Date())  \(text)\n".utf8))
+            old.append(line)
             try? Data(old.suffix(96000)).write(to:path,options:.atomic)
         }
     }
@@ -333,12 +360,14 @@ final class Game: ObservableObject {
     }
     func resume() {
         guard suspension == nil else { return }
+        if measuring { record("Validation active") }
         camera.lastInput = CACurrentMediaTime()
         cut += 1; pad = Controls(); panel = .play
         prefs.set(true,forKey:"playing")
         if options.sound { audio.start() }
     }
     func pause() {
+        if measuring && panel == .play { record("Validation paused") }
         if cameraMode != .player { exitCamera() }
         touching = false
         suspension = nil

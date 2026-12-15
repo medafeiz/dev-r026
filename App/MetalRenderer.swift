@@ -253,7 +253,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var nextRender = 0.0
     private var applied = ""
     private var metrics = FrameMetrics()
-    private var probeStart: Double?
+    private var probeClock = ProbeClock()
     #if targetEnvironment(simulator)
     private let smoke = SimulatorCheck()
     #endif
@@ -264,7 +264,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard !preparing else { return }
         guard let device = game.device else { game.fail("Metal unavailable"); return }
         preparing = true
-        let o = game.options, pack = game.pack, hardware = game.features.hardware, measure = game.measuringDiffuse
+        let o = game.options, pack = game.measuring ? Pack() : game.pack
+        let hardware = game.features.hardware, measure = game.measuringDiffuse
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
             let result = Result { try Pipelines(device,o,pack,hardware,measure:measure) }
             DispatchQueue.main.async {
@@ -683,12 +684,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             #else
             scene.invalid = false
             #endif
+            var warmed = false
             if game.measuring {
-                if probeStart == nil && world.chunks.count >= 49 && world.ready.isEmpty {
-                    probeStart = now
-                    game.record("T15 warmed · starting camera timer")
-                }
-                let elapsed = now-(probeStart ?? now)
+                let cold = probeClock.seconds == nil
+                let ready = world.chunks.count >= 49 && world.ready.isEmpty && !plan.trim
+                probeClock.advance(now,ready:ready,view:game.cut)
+                warmed = cold && probeClock.seconds != nil
+                if warmed { game.record("T15 reference terrain resident · starting camera timer") }
+                let elapsed = probeClock.seconds ?? 0
                 stateForView.player = game.measuringDiffuse ? CameraProbe.diffusePose(elapsed) : CameraProbe.pose(elapsed)
                 eye = stateForView.player.camera(world.read)
             }
@@ -701,8 +704,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let i = index%2
             try encode(p,t,cb,o,uniform,i,world.lights)
             #if !targetEnvironment(simulator)
-            if o.rt,let probeStart,let measurement = p.measurement {
-                try measurement.sample(cb,p,t,uniform,world.lights,index:index,elapsed:now-probeStart,game:game)
+            if o.rt,let seconds = probeClock.seconds,let measurement = p.measurement {
+                try measurement.sample(cb,p,t,uniform,world.lights,index:index,elapsed:seconds,game:game)
             }
             #endif
             busy += 1
@@ -741,8 +744,11 @@ final class Renderer: NSObject, MTKViewDelegate {
             present(actual,view,p,uniform,generated:false)
             #endif
             cpuMS = (CACurrentMediaTime()-now)*1000
-            if uniformReset { metrics = FrameMetrics() }
-            metrics.record(uniformReset ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploadKey != nil)
+            if uniformReset || warmed {
+                metrics = FrameMetrics()
+                start = now; rendered = 0; shown = 0; generated = 0
+            }
+            metrics.record(uniformReset || warmed ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploadKey != nil)
             metrics.timing(5,cpuMS)
             if !uniformReset { metrics.heat(interval*1000,state == .serious) }
             clock.submitted(now)
@@ -789,9 +795,15 @@ final class Renderer: NSObject, MTKViewDelegate {
                     notices.append(label+" · GI \(o.giSPP) spp")
                 }
                 if !world.message.isEmpty { notices.append(world.message) }
-                game.stats = info; game.warning = notices.joined(separator:" · ")
+                let phase = game.measuring ? probeClock.phase+"\n" : ""
+                game.stats = phase+info; game.warning = notices.joined(separator:" · ")
                 if game.options.debug {
-                    game.record(info+"\n"+metrics.summary+"\n"+metrics.timings+"\n"+game.warning)
+                    #if targetEnvironment(simulator)
+                    let counters = "Rendered \(rendered) in \(elapsed) s · presentation counters unavailable"
+                    #else
+                    let counters = "Rendered \(rendered) · presented \(shown) · generated presented \(generated) in \(elapsed) s"
+                    #endif
+                    game.record(game.stats+"\n"+counters+"\n"+metrics.summary+"\n"+metrics.timings+"\n"+game.warning)
                 }
                 let budget = 1000/Double(cap)
                 let work = gpuMS+fxMS+interpMS

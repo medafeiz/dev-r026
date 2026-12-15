@@ -60,6 +60,7 @@ private struct Root: View {
     @State private var seed = ""
     @State private var custom = false
     @State private var peaceful = false
+    @State private var validation = false
     var body: some View {
         ZStack {
             LinearGradient(colors:[Color(red:0.045,green:0.11,blue:0.16),Color(red:0.07,green:0.24,blue:0.26)],
@@ -82,7 +83,7 @@ private struct Root: View {
                         Spacer()
                     }
                     Spacer()
-                    Text(game.stats).font(.caption2.monospaced()).padding(8)
+                    Text(game.stats+"\n"+game.warning).font(.caption2.monospaced()).padding(8)
                         .background(.black.opacity(0.6),in:RoundedRectangle(cornerRadius:10))
                 }.padding(12)
             }
@@ -138,6 +139,15 @@ private struct Root: View {
                 else { game.importPack(url) }
             } catch { game.note(error.localizedDescription) }
         }
+        .confirmationDialog("Engineering validation",isPresented:$validation,titleVisibility:.visible) {
+            Button("T04 · Indirect light") { game.beginProbe(diffuse:true,interpolate:true) }
+                .disabled(!game.features.hardware)
+            Button("T15 · Camera with FG requested") { game.beginProbe(interpolate:true) }
+            Button("T15 · Camera without FG") { game.beginProbe(interpolate:false) }
+            Button("Cancel",role:.cancel) {}
+        } message: {
+            Text("Original materials, fixed settings and a temporary scene. Motion starts after 60 seconds. Pause to export the log.")
+        }
         .alert("Rename world",isPresented:Binding(get:{renaming != nil},set:{if !$0 { renaming = nil }}),presenting:renaming) { item in
             TextField("World name",text:$newName)
             Button("Cancel",role:.cancel) {}
@@ -168,6 +178,9 @@ private struct Root: View {
             VStack(alignment:.leading,spacing:12) {
                 Image(systemName:"cube.transparent.fill").font(.system(size:46)).foregroundStyle(mint)
                 Text("MedalightRT").font(.system(size:34,weight:.black,design:.rounded))
+                    .onLongPressGesture(minimumDuration:2) {
+                        if game.options.debug && game.world == nil { validation = true }
+                    }
                 Text("EDITION   /   1.1").tracking(3).font(.caption).foregroundStyle(mint)
                 Button("Create world",systemImage:"plus") {
                     config = Terrain(); title = ""; seed = ""; peaceful = false; custom = false; game.panel = .create
