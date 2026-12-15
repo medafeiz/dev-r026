@@ -11,7 +11,17 @@ fragment float surfaceCode(Varying v [[stage_in]],texture2d_array<float> tex [[t
 }
 fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]],
                              constant float4 &wind [[buffer(5)]]) {
+    if(clearBlock((uint(v.code)>>3u)&255u)) discard_fragment();
     if(!covered(uint(v.code),v.world,tex,faces,wind)) discard_fragment();
+}
+// In raster mode reuse the unused RGBA16F indirect-light buffer for the
+// nearest opaque surface. Split the packed integer to avoid half rounding.
+fragment float4 opaqueLayer(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],
+                            constant uint *faces [[buffer(4)]],constant float4 &wind [[buffer(5)]],
+                            constant float4 &eye [[buffer(6)]]) {
+    uint code=uint(v.code);
+    if(clearBlock((code>>3u)&255u) || !covered(code,v.world,tex,faces,wind)) discard_fragment();
+    return float4(float(code&2047u),float((code>>11u)&2047u),float(code>>22u),distance(v.world,eye.xyz));
 }
 
 struct PoseMotion {
@@ -28,10 +38,24 @@ fragment float2 motionColor(PoseMotion v [[stage_in]],constant float2 &size [[bu
     return clamp(project(v.previous)*size-v.position.xy+v.jitter,-8192.f,8192.f);
 }
 
+static inline float3 rasterShade(Surface s,float3 d,constant Frame &f,depth2d<float> shadow,Atlas atlas) {
+    float3 c=brdf(s,-d,f.sun.xyz)*incoming(s.p,f)*visibilityMap(s.p,shadow,f)+s.color*s.glow;
+    c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
+    for(uint i=0;i<min(4u,uint(f.lamp.x));i++) {
+        float3 wi=0; float reach=0;
+        c+=incidentLamp(atlas.lights[i],s,-d,wi,reach);
+    }
+    if(s.metalness>0 && !clearBlock(s.id)) {
+        float3 reflected=reflect(d,s.n);
+        c+=fresnel(f0(s),dot(s.n,-d))*skyLight(reflected,f,false)*s.metalness*(1-s.rough*0.55);
+    }
+    return c;
+}
 kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights [[buffer(3)]],texture2d_array<float> tex [[texture(0)]],
                        constant uint *faces [[buffer(4)]],
                        depth2d<float> depth [[texture(1)]],texture2d<float,access::read> codes [[texture(2)]],
                        depth2d<float> shadow [[texture(3)]],texture2d<float,access::write> raw [[texture(4)]],
+                       texture2d<float,access::read> behind [[texture(5)]],
                        sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
     float2 uv=(float2(tid)+0.5)/float2(raw.get_width(),raw.get_height());
     float3 p=reconstruct(uv,depth.read(tid),f);
@@ -41,18 +65,25 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
     if(h.code) {
         Atlas atlas={tex,smp,lights,faces,windField(f)};
         Surface s=material(h,-d,atlas,f);
-        c=brdf(s,-d,f.sun.xyz)*incoming(p,f)*visibilityMap(p,shadow,f)+s.color*s.glow;
-        c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
-        for(uint i=0;i<min(4u,uint(f.lamp.x));i++) {
-            float3 wi=0; float reach=0;
-            c+=incidentLamp(lights[i],s,-d,wi,reach);
+        c=rasterShade(s,d,f,shadow,atlas);
+        if(clearBlock(s.id)) {
+            // Single-interface raster approximation. Never used by transport().
+            float4 back=behind.read(tid);
+            uint code=uint(back.x)|(uint(back.y)<<11u)|(uint(back.z)<<22u);
+            float3 transmitted;
+            if(code) {
+                Hit opaque={f.eye.xyz+d*back.w,code,back.w};
+                transmitted=rasterShade(material(opaque,-d,atlas,f),d,f,shadow,atlas);
+            } else transmitted=skyLight(d,f,true);
+            float nv=saturate(dot(-d,s.n));
+            bool entering=dot(d,s.axis)<0;
+            float eta=ior(uint(f.medium.z))/ior(entering ? s.id : s.outside);
+            float3 F=eta*eta*(1-nv*nv)>1 ? float3(1) : fresnel(f0(s),nv);
+            float gap=code ? max(0.f,back.w-h.t) : 24.f;
+            float thickness=entering ? min(gap,s.id==10 ? 24.f : 1/max(0.25f,nv)) : 0.f;
+            c+=(1-F)*(1-s.opacity)*haze(transmitted,s.id,thickness);
+            c+=F*skyLight(reflect(d,s.n),f,false);
         }
-        // Explicit raster-only approximation for conductors without a ray path.
-        if(s.metalness>0) {
-            float3 reflected=reflect(d,s.n);
-            c+=fresnel(f0(s),dot(s.n,-d))*skyLight(reflected,f,false)*s.metalness*(1-s.rough*0.55);
-        }
-        if(clearBlock(s.id)) c+=s.color*0.24;
         c=finish(c,h,d,f,shadow,atlas);
     } else c=haze(skyLight(d,f,true),uint(f.medium.z),18);
     raw.write(float4(c,1),tid);

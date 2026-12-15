@@ -122,7 +122,7 @@ private final class Pipelines {
     }
     let depth, sameDepth: MTLDepthStencilState
     let actorMotion: MTLRenderPipelineState
-    let surface, shadow, display, outline: MTLRenderPipelineState
+    let surface, opaque, shadow, display, outline: MTLRenderPipelineState
     let raster, resolve, post, guides: MTLComputePipelineState
     let library: MTLLibrary
     var rt, photons: MTLComputePipelineState?
@@ -154,13 +154,14 @@ private final class Pipelines {
                 desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
                 desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
             }
-            if format != .rgba16Float { desc.depthAttachmentPixelFormat = .depth32Float }
+            if name == "surfaceVertex" || name == "motionVertex" { desc.depthAttachmentPixelFormat = .depth32Float }
             return try device.makeRenderPipelineState(descriptor:desc)
         }
         func kernel(_ name: String) throws -> MTLComputePipelineState {
             try device.makeComputePipelineState(function:checked(library.makeFunction(name:name),name))
         }
         surface = try render("surfaceVertex","surfaceCode",.r32Float)
+        opaque = try render("surfaceVertex","opaqueLayer",.rgba16Float)
         shadow = try render("surfaceVertex","shadowCoverage",.invalid)
         display = try render("screenVertex","displayColor",.rgba16Float)
         outline = try render("outlineVertex","outlineColor",.rgba16Float)
@@ -358,23 +359,29 @@ final class Renderer: NSObject, MTKViewDelegate {
                         _ uniform: Frame,_ i: Int,_ lights: [SceneEmitter]) throws {
         var f = uniform
         p.animate(Double(f.sky.z))
-        for shadow in [true,false] {
+        // Only raster needs the first opaque surface behind a medium. Reuse
+        // the idle diffuse buffer and discard the intermediate depth.
+        for layer in 0..<3 {
+            let shadow = layer==0, behind = layer==1
+            if behind && o.rt { continue }
             if shadow && o.rt && o.shadows && !o.fog { continue }
             let pass = MTLRenderPassDescriptor()
             pass.depthAttachment.texture = shadow ? t.shadow : t.depth
-            pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = .store
+            pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = behind ? .dontCare : .store
             pass.depthAttachment.clearDepth = 1
             if !shadow {
-                pass.colorAttachments[0].texture = t.codes
+                pass.colorAttachments[0].texture = behind ? t.gi : t.codes
                 pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+                pass.colorAttachments[0].clearColor = MTLClearColorMake(0,0,0,0)
             }
             let e = try checked(cb.makeRenderCommandEncoder(descriptor:pass))
-            e.setRenderPipelineState(shadow ? p.shadow : p.surface)
+            e.setRenderPipelineState(shadow ? p.shadow : behind ? p.opaque : p.surface)
             e.setDepthStencilState(p.depth)
             e.setFragmentTexture(p.atlas,index:0)
             e.setFragmentBytes(p.slices,length:p.slices.count*4,index:4)
             var wind = V4(f.eye.x,f.eye.z,f.sky.z,f.weather.y)
             e.setFragmentBytes(&wind,length:16,index:5)
+            if behind { e.setFragmentBytes(&f.eye,length:16,index:6) }
             p.geometry.draw(e,matrix:shadow ? f.light : f.clip)
             e.endEncoding()
         }

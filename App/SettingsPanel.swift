@@ -39,6 +39,10 @@ struct SettingsPanel: View {
                 }.pickerStyle(.segmented)
                 Text("\(cap.hardware ? "Hardware RT" : "Raster only") · Metal 4 \(cap.metal4 ? "available" : "unavailable") · MetalFX denoise \(cap.denoising ? "available" : "unavailable")")
                     .font(.caption)
+                if !o.rt || !cap.hardware {
+                    Text("Raster uses one transparent layer, approximate water depth and sky reflections. Offscreen reflections and layered refraction require RT.")
+                        .font(.caption)
+                }
                 if o.preset == .custom {
                     LookLibrary(game:game)
                     presentation
