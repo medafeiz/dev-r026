@@ -194,7 +194,8 @@ final class Game: ObservableObject {
             }
             let rows = ids.map { id -> WorldInfo in
                 guard let s = db.load(id) else { return WorldInfo(id:id,name:"Unreadable save",detail:"Kept for recovery") }
-                return WorldInfo(id:id,name:s.name,detail:"\(s.terrain.kind.rawValue.capitalized) · seed \(s.terrain.seed) · \(s.edits.count) edits")
+                let mode = s.survival == nil ? "Creative" : "Peaceful"
+                return WorldInfo(id:id,name:s.name,detail:"\(mode) · \(s.terrain.kind.rawValue.capitalized) · seed \(s.terrain.seed) · \(s.edits.count) edits")
             }.sorted { $0.name < $1.name }
             DispatchQueue.main.async { self.worlds = rows }
         }

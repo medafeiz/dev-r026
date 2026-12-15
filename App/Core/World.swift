@@ -16,14 +16,20 @@ struct Save: Codable {
     var water: [Cell:UInt8]?
     var lamps: [Cell:LampSettings]?
     var climate: Climate?
-    init(_ title: String, _ config: Terrain) {
+    var survival: Survival?
+    init(_ title: String, _ config: Terrain,survival peaceful: Bool = false) {
         name = String(title.prefix(48)); terrain = config
         let top = config.column(0,6).0
         player = Player(position: V3(0.5,Float(top+1),6.5))
+        if peaceful {
+            survival = Survival()
+            player.slots = [.bark,.planks,.earth,.basalt,.seedling,.furnace,.chest,.bed,.lamp]
+        }
     }
     var valid: Bool {
         let p = player.position
         if climate?.valid == false { return false }
+        if let survival, !survival.valid(edits) || player.flying { return false }
         if let water {
             guard water.count <= edits.count,
                   water.allSatisfy({ edits[$0.key] == .water && (1...8).contains($0.value) }) else { return false }
@@ -139,6 +145,7 @@ final class World {
     var thunder: (()->Void)?
     private var walk: Float = 0
     private var liquid: Float = 0
+    private var cropTime: Float = 0
     private var index: [Tile:[Cell:Block]] = [:]
     private var changedRegions = [Tile:(Cell,Cell)]()
     private var lightCells = [Tile:Set<Cell>]()
@@ -292,7 +299,29 @@ final class World {
         guard let t = player.target(read), chunks[tile(t.hit)] != nil else { return nil }
         let b = place ? player.slots[player.slot] : read(t.hit)
         let p = place ? t.before : t.hit
-        guard p.y >= 0 && p.y < 256, !place || (!player.overlaps(p) && read(p) == .air) else { return nil }
+        message = ""
+        guard Save.validCell(p), chunks[tile(p)] != nil, save.edits.count<200000 || save.edits[p] != nil else { return nil }
+        if var life = save.survival {
+            if place && life.tool == .hoe && [.turf,.earth].contains(read(t.hit)) && t.before.y>t.hit.y {
+                guard save.edits.count<200000 || save.edits[t.hit] != nil else { return nil }
+                life.wear(); save.survival = life
+                change(t.hit,.tilledSoil)
+                return .tilledSoil
+            }
+            if place {
+                guard (!player.overlaps(p) || !b.solid) && read(p) == .air else { return nil }
+                if b == .seedling {
+                    guard read(p &- Cell(0,1,0)) == .tilledSoil,life.crops.count<256 else {
+                        message = "Till soil with a hoe before planting"; return nil
+                    }
+                    life.crops[p] = 0
+                }
+                guard life.use(b) else { message = "Gather or craft "+b.name; return nil }
+            } else if let reason = life.mine(b,at:p) {
+                message = reason; return nil
+            }
+            save.survival = life
+        } else if place && (player.overlaps(p) || read(p) != .air) { return nil }
         change(p,place ? b : .air)
         return b
     }
@@ -344,8 +373,17 @@ final class World {
         guard chunks[tile(cell(save.player.position))] != nil else { return }
         var player = save.player
         let old = player.position
+        let downward = -player.velocity
         player.tick(dt,input,read)
         save.player = player
+        if save.survival != nil {
+            let underwater = medium(at:player.eyes) == .water
+            let impact: Float = player.grounded && medium(at:player.position) != .water ? downward : 0
+            save.survival?.tick(dt,underwater:underwater,running:input.sprint && input.walk != .zero,impact:impact)
+            if save.survival?.health == 0 { respawn() }
+            cropTime += dt
+            if cropTime>=1 { tend(cropTime); cropTime = 0 }
+        }
         var climate = save.climate ?? Climate()
         let before = Int(climate.elapsed+12)
         climate.tick(dt,terrain:save.terrain,at:player.position)

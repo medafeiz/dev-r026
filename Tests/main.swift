@@ -159,6 +159,32 @@ precondition(archive.load(clone) == nil && archive.load(upgraded.id)?.name == le
 precondition(archive.read(retired.appendingPathComponent(clone.uuidString+".world"))?.name == "Second")
 precondition(archive.read(retired.appendingPathComponent(clone.uuidString+".world.bak"))?.id == clone)
 print("PASS save migration, recovery, duplicate, rename and isolated soft delete")
+var peaceful = Save("Peaceful",config,survival:true)
+var life = peaceful.survival!
+precondition(life.mine(.basalt,at:p) != nil)
+precondition(life.make(.boards,at:false) && life.make(.pick,at:false))
+for _ in 0..<6 { precondition(life.mine(.basalt,at:p) == nil) }
+precondition(life.durability[.pick] == 54 && life.make(.furnace,at:false))
+life.add(.coalOre); life.add(.ironOre)
+precondition(!life.make(.metal,at:false) && life.make(.metal,at:true))
+life.add(.wheat,2)
+precondition(life.make(.boards,at:false) && life.make(.bread,at:true))
+peaceful.edits[p] = .chest
+life.transfer(.polishedSteel,at:p,deposit:true)
+precondition(life.mine(.chest,at:p) != nil && life.chests[p]?[.polishedSteel] == 1)
+life.transfer(.polishedSteel,at:p,deposit:false)
+precondition(life.bag[.polishedSteel] == 1)
+life.tick(1,underwater:false,running:true,impact:19)
+precondition(life.health<16)
+for _ in 0..<15 { life.tick(1,underwater:true,running:false,impact:0) }
+precondition(life.air==0 && life.health<10)
+life.hunger = 5
+life.eat()
+precondition(life.hunger==12)
+peaceful.survival = life
+try archive.write(peaceful)
+precondition(archive.load(peaceful.id)?.survival?.tool == .pick)
+print("PASS gathering, durability, crafting, furnace, hunger, fall, drowning and chest persistence")
 precondition(!Options.restore(Data([0])).rt)
 var o = Options.restore(try JSONEncoder().encode(Options()))
 precondition(o.bounces == 2 && o.giSPP == 1 && o.rt)
@@ -216,6 +242,22 @@ func loadAroundPlayer(_ key: Tile) {
     precondition(live.chunks[key] != nil)
 }
 loadAroundPlayer(.zero)
+let farm = Cell(7,57,7)
+live.save.survival = Survival()
+live.change(farm &- Cell(0,1,0),.tilledSoil)
+live.change(farm,.seedling)
+live.save.survival?.crops[farm] = 0
+live.tend(60)
+precondition(live.read(farm) == .wheat && live.save.survival?.crops[farm] == nil)
+let bedPos = Cell(0,58,4)
+live.change(bedPos,.bed)
+live.save.time = 675
+live.sleep()
+precondition(live.save.time == 8 && live.save.survival?.health == 20)
+live.change(bedPos,.air)
+live.save.survival = nil
+live.meshUploaded(.zero)
+print("PASS wheat growth and bed interaction")
 let fixturePos = Cell(5,61,6)
 live.change(fixturePos,.spotLamp)
 var spot = LampSettings(.spotLamp)

@@ -55,6 +55,7 @@ private struct Root: View {
     @State private var title = ""
     @State private var seed = ""
     @State private var custom = false
+    @State private var peaceful = false
     var body: some View {
         ZStack {
             LinearGradient(colors:[Color(red:0.045,green:0.11,blue:0.16),Color(red:0.07,green:0.24,blue:0.26)],
@@ -78,7 +79,7 @@ private struct Root: View {
                         HStack {
                             Button(game.panel == .settings && game.world != nil ? "Apply & resume" : "Back",systemImage:"chevron.left") { back() }
                             Spacer()
-                            Text("MEDALIGHT  /  CREATIVE").font(.caption.bold()).tracking(2)
+                            Text("MEDALIGHT  /  1.1").font(.caption.bold()).tracking(2)
                         }
                     }
                     switch game.panel {
@@ -87,7 +88,9 @@ private struct Root: View {
                     case .pause: pause
                     case .settings: SettingsPanel(game:game)
                     case .packs: packs
-                    case .inventory: Inventory(game:game)
+                    case .inventory:
+                        if let w = game.world, w.save.survival != nil { SurvivalPanel(game:game,world:w) }
+                        else { Inventory(game:game) }
                     case .sky:
                         if let world = game.world { SkyPanel(game:game,world:world) }
                     case .fixture:
@@ -140,9 +143,9 @@ private struct Root: View {
             VStack(alignment:.leading,spacing:12) {
                 Image(systemName:"cube.transparent.fill").font(.system(size:46)).foregroundStyle(mint)
                 Text("MedalightRT").font(.system(size:34,weight:.black,design:.rounded))
-                Text("CREATIVE   /   1.1").tracking(3).font(.caption).foregroundStyle(mint)
+                Text("EDITION   /   1.1").tracking(3).font(.caption).foregroundStyle(mint)
                 Button("Create world",systemImage:"plus") {
-                    config = Terrain(); title = ""; seed = ""; custom = false; game.panel = .create
+                    config = Terrain(); title = ""; seed = ""; peaceful = false; custom = false; game.panel = .create
                 }.buttonStyle(.borderedProminent).foregroundStyle(.black)
                 HStack {
                     Button("Settings") { game.editOptions() }
@@ -196,6 +199,10 @@ private struct Root: View {
         Form {
             Section("New world") {
                 TextField("World name",text:$title)
+                Picker("Mode",selection:$peaceful) {
+                    Text("Creative").tag(false)
+                    Text("Peaceful survival").tag(true)
+                }.pickerStyle(.segmented)
                 TextField("Numeric seed or leave blank for random",text:$seed)
                 Picker("Terrain",selection:$config.kind) {
                     Text("Islands").tag(Landscape.islands)
@@ -216,7 +223,7 @@ private struct Root: View {
                     var terrain = custom ? config : Terrain()
                     terrain.kind = config.kind
                     terrain.seed = Int32(seed) ?? config.seed
-                    game.start(Save(title.isEmpty ? terrain.kind.rawValue.capitalized : title,terrain))
+                    game.start(Save(title.isEmpty ? terrain.kind.rawValue.capitalized : title,terrain,survival:peaceful))
                 }.disabled(!seed.isEmpty && Int32(seed)==nil)
             }
         }.scrollContentBackground(.hidden)
@@ -315,13 +322,20 @@ private struct HUD: View {
                         HStack {
                             icon("pause.fill") { game.pause() }
                             icon("person.crop.rectangle") { world.save.player.third.toggle(); game.cut += 1 }
-                            icon(world.save.player.flying ? "airplane.circle.fill" : "airplane") {
-                                world.save.player.flying.toggle(); world.save.player.velocity = 0
+                            if world.save.survival == nil {
+                                icon(world.save.player.flying ? "airplane.circle.fill" : "airplane") {
+                                    world.save.player.flying.toggle(); world.save.player.velocity = 0
+                                    game.objectWillChange.send()
+                                }
                             }
                             icon(sprint ? "hare.fill" : "hare") { sprint.toggle(); game.pad.sprint = sprint }
                             Spacer()
                             Text(world.save.player.slots[world.save.player.slot].name).font(.caption.bold()).shadow(radius:2)
                             icon("square.grid.3x3.fill") { game.pause(); game.panel = .inventory }
+                        }
+                        if let life = world.save.survival {
+                            Text("♥ \(Int(ceil(life.health)))   Food \(Int(ceil(life.hunger)))   Air \(Int(ceil(life.air)))   ·   \(life.tool.rawValue)")
+                                .font(.caption.bold()).padding(4).background(.black.opacity(0.55),in:Capsule())
                         }
                         if !game.warning.isEmpty { Text(game.warning).font(.caption2).padding(3).background(.black.opacity(0.6)) }
                         if game.options.debug {
@@ -336,6 +350,11 @@ private struct HUD: View {
                                     Image(systemName:"cube.fill").font(.title3).foregroundStyle(b.tint)
                                         .frame(width:min(39,geo.size.width*0.055),height:36)
                                         .background(.black.opacity(0.64),in:RoundedRectangle(cornerRadius:7))
+                                        .overlay(alignment:.bottomTrailing) {
+                                            if let life = world.save.survival {
+                                                Text("\(life.bag[b,default:0])").font(.caption2.bold()).shadow(radius:2)
+                                            }
+                                        }
                                         .overlay(RoundedRectangle(cornerRadius:7).stroke(i==world.save.player.slot ? mint : .clear,lineWidth:2))
                                 }
                             }
@@ -382,6 +401,6 @@ private struct HUD: View {
         }
     }
     func edit(_ place: Bool) {
-        if let b = game.world?.interact(place:place) { game.audio.play(b) }
+        if let b = game.world?.interact(place:place) { game.audio.play(b); game.objectWillChange.send() }
     }
 }
