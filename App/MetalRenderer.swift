@@ -130,7 +130,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard smokeSession == game.session else { game.record("T03 session replaced"); return }
         smokePass += 1
         if smokePass == 3 {
-            game.record("T03 preserved world through 720-1080-720 raster swaps")
+            let token = CommandLine.arguments.last ?? ""
+            game.record("T03 preserved world through 720-1080-720 raster swaps "+token)
             return
         }
         game.pause()
