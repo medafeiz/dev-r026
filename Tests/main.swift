@@ -75,6 +75,19 @@ precondition(metrics.timings.contains("FG 4.00") && metrics.timings.contains("sc
 precondition(abs(metrics.heatSeconds-0.1)<0.0001)
 print("PASS bounded real-frame percentiles")
 let initialProbe = CameraProbe.pose(0)
+var keyboard = Controls(), touch = Controls()
+keyboard.jump = true
+touch.crouch = true
+keyboard.walk = SIMD2(0,1); touch.walk = SIMD2(1,0)
+let combo = touch.consume().combined(with:keyboard.consume())
+precondition(combo.jumpPressed && combo.crouchPressed && abs(simd_length(combo.walk)-1)<0.001)
+let heldCombo = touch.consume().combined(with:keyboard.consume())
+precondition(heldCombo.jump && heldCombo.crouch && !heldCombo.jumpPressed && !heldCombo.crouchPressed)
+keyboard.cancel(\.jump)
+precondition(!keyboard.jump && touch.crouch)
+keyboard.jump = true; keyboard.jump = false
+precondition(touch.consume().combined(with:keyboard.consume()).jumpPressed && !keyboard.jumpPressed)
+print("PASS T02 mixed input, latched tap and independent releases")
 var route = ProbeClock()
 route.advance(0,ready:false,view:0)
 precondition(route.seconds == nil)

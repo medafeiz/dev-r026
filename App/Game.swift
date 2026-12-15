@@ -85,6 +85,19 @@ final class Game: ObservableObject {
     @Published var session = UUID()
     @Published var active = true
     var pad = Controls()
+    var keys = Controls()
+    var keyLook = SIMD2<Float>.zero
+    func clearKeys() { keys = Controls(); keyLook = .zero }
+    func consumeInput() -> Controls {
+        var input = pad.consume().combined(with:keys.consume())
+        input.turn += keyLook*(1.65*Float(TickClock.step)*options.sensitivity)
+        return input
+    }
+    func editBlock(_ place: Bool) {
+        guard !paused, cameraMode == .player,!measuring else { return }
+        activity()
+        if let b = world?.interact(place:place) { audio.play(b); objectWillChange.send() }
+    }
     var camera = CameraRig()
     @Published var cameraMode = CameraMode.player
     @Published var autoCinema = UserDefaults.standard.object(forKey:"autoCinema") as? Bool ?? true {
@@ -128,7 +141,8 @@ final class Game: ObservableObject {
             if !world.safeForCinema { exitCamera() }
             return
         }
-        if touching || pad.walk != .zero || pad.jump || pad.crouch { camera.lastInput = now }
+        if touching || pad.walk != .zero || pad.jump || pad.crouch ||
+            keys.walk != .zero || keys.jump || keys.crouch || keyLook != .zero { camera.lastInput = now }
         if camera.shouldOrbit(now,enabled:autoCinema,playing:true,safe:world.safeForCinema) { viewScene(.cinema) }
     }
     private(set) var measuring = false
@@ -362,11 +376,12 @@ final class Game: ObservableObject {
         guard suspension == nil else { return }
         if measuring { record("Validation active") }
         camera.lastInput = CACurrentMediaTime()
-        cut += 1; pad = Controls(); panel = .play
+        cut += 1; pad = Controls(); clearKeys(); panel = .play
         prefs.set(true,forKey:"playing")
         if options.sound { audio.start() }
     }
     func pause() {
+        clearKeys()
         if measuring && panel == .play { record("Validation paused") }
         if cameraMode != .player { exitCamera() }
         touching = false
@@ -390,6 +405,7 @@ final class Game: ObservableObject {
     }
     func suspend(_ reason: String, seconds: Double) {
         guard panel == .play else { return }
+        clearKeys()
         resumeAfter = max(resumeAfter,CACurrentMediaTime()+seconds)
         if suspension == nil {
             pad = Controls(); audio.stop(); saveWorld()

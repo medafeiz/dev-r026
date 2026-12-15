@@ -8,6 +8,20 @@ struct Controls {
     var crouch = false { didSet { if crouch && !oldValue { crouchPressed = true } } }
     var sprint = false
     var turn = SIMD2<Float>.zero
+    // A held key and a held touch have independent release and cancel events.
+    // Preserve only their original rising edges after combining the holds.
+    func combined(with other: Controls) -> Controls {
+        var result = self
+        result.walk += other.walk
+        result.walk /= max(1,simd_length(result.walk))
+        result.turn += other.turn
+        result.sprint = sprint || other.sprint
+        result.jump = jump || other.jump
+        result.crouch = crouch || other.crouch
+        result.jumpPressed = jumpPressed || other.jumpPressed
+        result.crouchPressed = crouchPressed || other.crouchPressed
+        return result
+    }
     mutating func consume() -> Controls {
         let sample = self
         jumpPressed = false; crouchPressed = false; turn = .zero

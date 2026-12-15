@@ -61,6 +61,10 @@ struct SettingsPanel: View {
                 toggle("Sound",\.sound)
                 Toggle("Cinematic view after 30 seconds idle",isOn:$game.autoCinema)
                 toggle("Performance overlay",\.debug)
+                DisclosureGroup("Physical keyboard") {
+                    Text("WASD moves. Drag or use the arrows to look. Hold Shift to sprint, Space to jump or rise, and C to crouch or descend.")
+                    Text("Q breaks and R places. E opens inventory. V changes view. F toggles creative flight. Escape leaves the camera or pauses play.")
+                }
                 HUDSettings(game:game)
             }
         }.scrollContentBackground(.hidden).buttonStyle(.automatic)

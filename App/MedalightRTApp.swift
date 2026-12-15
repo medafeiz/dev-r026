@@ -67,6 +67,9 @@ private struct Root: View {
                            startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
             if game.world != nil {
                 MetalView(game:game).id(game.session).ignoresSafeArea()
+                if !game.paused && !game.measuring {
+                    PlayKeyboard(game:game).frame(width:1,height:1)
+                }
             }
             if let reason = game.suspension {
                 VStack(spacing:12) {
@@ -388,8 +391,8 @@ private struct HUD: View {
                     buttons(w,bounds)
                     control(.slots,bounds,390,42) { slots(w) }
                     control(.move,bounds,108*size,108*size) { movement }
-                    control(.mine,bounds,44*size,44*size) { icon("minus.square.fill") { edit(false) } }
-                    control(.place,bounds,44*size,44*size) { icon("plus.square.fill") { edit(true) } }
+                    control(.mine,bounds,44*size,44*size) { icon("minus.square.fill") { game.editBlock(false) } }
+                    control(.place,bounds,44*size,44*size) { icon("plus.square.fill") { game.editBlock(true) } }
                     control(.jump,bounds,46*size,46*size) { hold("arrow.up",\.jump) }
                     control(.crouch,bounds,46*size,46*size) { hold("arrow.down",\.crouch) }
                     control(.crosshair,bounds,12,12) {
@@ -487,8 +490,5 @@ private struct HUD: View {
                 if cancelled { game.pad.cancel(key) }
                 else { game.pad[keyPath:key] = false }
             }))
-    }
-    func edit(_ place: Bool) {
-        if let b = game.world?.interact(place:place) { game.audio.play(b); game.objectWillChange.send() }
     }
 }

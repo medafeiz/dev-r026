@@ -594,7 +594,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let steps = tickClock.count(at:now)
         if !game.measuring && world.chunks[tile(cell(world.save.player.position))] != nil {
             for _ in 0..<steps {
-                let input = game.pad.consume()
+                let input = game.consumeInput()
                 switch game.cameraMode {
                 case .photo: game.camera.fly(input,creative:world.save.survival == nil,read:world.read)
                 case .cinema:
