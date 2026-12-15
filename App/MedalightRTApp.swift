@@ -71,7 +71,13 @@ private struct Root: View {
                     Button("Pause menu") { game.pause() }
                 }.padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
             }
-            else if game.panel == .play { HUD(game:game) }
+            else if game.panel == .play {
+                switch game.cameraMode {
+                case .player: HUD(game:game)
+                case .photo: PhotoControls(game:game)
+                case .cinema: TouchArea(change:{ _,_ in game.activity() }).ignoresSafeArea()
+                }
+            }
             else {
                 if game.world != nil { Color.black.opacity(0.18).ignoresSafeArea() }
                 VStack(spacing:8) {
@@ -235,6 +241,13 @@ private struct Root: View {
         VStack(spacing:14) {
             Text(game.world?.save.name ?? "Paused").font(.largeTitle.bold())
             Text("World paused").font(.caption).foregroundStyle(mint)
+            if !game.measuring {
+                HStack {
+                    Button("Photography",systemImage:"camera") { game.viewScene(.photo) }
+                    Button("Cinematic",systemImage:"film") { game.viewScene(.cinema) }
+                        .disabled(game.world?.safeForCinema != true)
+                }
+            }
             if let w = game.world, let p = w.save.player.target(w.read)?.hit, w.read(p).adjustable {
                 Button("Adjust "+w.read(p).name,systemImage:"lightbulb") { game.panel = .fixture }
             }
@@ -330,8 +343,9 @@ private struct HUD: View {
             let bounds = proxy.size
             ZStack {
                 TouchArea(change:{ _,delta in
+                    game.touching = true; game.activity()
                     game.pad.turn += SIMD2(Float(delta.x),-Float(delta.y))*(0.004*game.options.sensitivity)
-                },doubleTap:game.hud[.pause].visible ? nil : { game.pause() })
+                },release:{ _ in game.touching = false; game.activity() },doubleTap:game.hud[.pause].visible ? nil : { game.pause() })
                 if let w = game.world {
                     status(w,bounds)
                     buttons(w,bounds)
@@ -395,7 +409,7 @@ private struct HUD: View {
         HStack(spacing:3) {
             ForEach(0..<9,id:\.self) { i in
                 let b = world.save.player.slots[i]
-                Button { world.save.player.slot = i; game.objectWillChange.send() } label: {
+                Button { game.activity(); world.save.player.slot = i; game.objectWillChange.send() } label: {
                     Image(systemName:"cube.fill").font(.title3).foregroundStyle(b.tint)
                         .frame(width:39,height:36)
                         .background(.black.opacity(0.45),in:RoundedRectangle(cornerRadius:7))
@@ -415,6 +429,7 @@ private struct HUD: View {
             Circle().fill(.white.opacity(0.72)).frame(width:42*size).offset(stick)
         }.frame(width:108*size,height:108*size)
             .overlay(TouchArea(change:{ value,_ in
+                game.activity()
                 let x = value.x, y = value.y
                 let norm = max(hypot(x,y),35*size)
                 stick = CGSize(width:x/norm*32*size,height:y/norm*32*size)
@@ -422,13 +437,14 @@ private struct HUD: View {
             },release:{ _ in stick = .zero; game.pad.walk = .zero }))
     }
     func icon(_ name: String,_ action: @escaping ()->Void) -> some View {
-        Button(action:action) {
+        Button(action:{ game.activity(); action() }) {
             Image(systemName:name).frame(width:40*size,height:40*size).background(.black.opacity(0.47),in:Circle())
         }
     }
     func hold(_ name: String,_ key: WritableKeyPath<Controls,Bool>) -> some View {
         Image(systemName:name).frame(width:46*size,height:46*size).background(.black.opacity(0.45),in:Circle())
             .overlay(TouchArea(change:{ _,_ in
+                game.activity()
                 game.pad[keyPath:key] = true
             },release:{ cancelled in
                 if cancelled { game.pad.cancel(key) }

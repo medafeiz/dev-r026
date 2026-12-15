@@ -184,7 +184,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         ortho.columns.3.z = 0.5
         let lightClip = ortho*viewMatrix(camera,-light)
         let old = reset ? nil : previous
-        let target = game.measuring ? Cell(-1,-999,-1) : (state.player.target(world.read)?.hit ?? Cell(-1,-999,-1))
+        let target = game.measuring || game.cameraMode != .player ? Cell(-1,-999,-1) : (state.player.target(world.read)?.hit ?? Cell(-1,-999,-1))
         let gain = o.autoExposure ? 1.7-0.68*daylight : o.exposure
         let f = Frame(clip:clip,inverse:clip.inverse,last:old?.clip ?? clip,light:lightClip,
             eye:V4(camera,flag(o.normals)),sun:V4(light,lux),
@@ -211,7 +211,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private func encode(_ p: Pipelines,_ t: Targets,_ cb: MTLCommandBuffer,_ o: Options,
                         _ uniform: Frame,_ i: Int,_ lights: [SceneEmitter]) throws {
         var f = uniform
-        p.animate(CACurrentMediaTime())
+        p.animate(Double(f.sky.z))
         for shadow in [true,false] {
             if shadow && o.rt && o.shadows && !o.fog { continue }
             let pass = MTLRenderPassDescriptor()
@@ -376,10 +376,20 @@ final class Renderer: NSObject, MTKViewDelegate {
             return
         }
         // Tick independently of the rendered FPS cap, interpolation and GPU back pressure.
+        game.updateCamera(now)
         if tickCut != game.cut { tickCut = game.cut; tickClock = TickClock() }
         let steps = tickClock.count(at:now)
         if !game.measuring && world.chunks[tile(cell(world.save.player.position))] != nil {
-            for _ in 0..<steps { world.update(Float(TickClock.step),game.pad.consume()) }
+            for _ in 0..<steps {
+                let input = game.pad.consume()
+                switch game.cameraMode {
+                case .photo: game.camera.fly(input,creative:world.save.survival == nil,read:world.read)
+                case .cinema:
+                    world.update(Float(TickClock.step),Controls(),lockPlayer:true)
+                    if !world.safeForCinema { game.exitCamera() }
+                case .player: world.update(Float(TickClock.step),input)
+                }
+            }
         }
         if let frame = pending, lastCut == game.cut {
             pending = nil; present(frame,view,p,generated:false)
@@ -388,6 +398,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         pending = nil
         guard busy<2 else { metrics.backPressure(); return }
         var o = plan.options
+        if game.cameraMode == .photo {
+            o.fov = game.photoFOV; o.exposure = game.photoExposure; o.autoExposure = false
+        }
         if o.rt && p.rt == nil { stop("Ray-tracing pipeline unavailable"); return }
         if p.photons == nil { o.caustics = min(1,o.caustics) }
         o.hdr = o.hdr && game.features.edr
@@ -437,7 +450,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             world.meshUploaded(uploadKey)
             world.refreshLights()
             let avatar = world.save.player
-            try scene.animate(world,eye:avatar.camera(world.read),now:now)
+            var stateForView = world.save
+            var eye = avatar.camera(world.read)
+            if game.cameraMode == .cinema {
+                (stateForView.player,eye) = game.camera.orbit(avatar,at:now,read:world.read)
+            } else if game.cameraMode == .photo, let photo = game.camera.photo {
+                stateForView.player = photo; eye = photo.eyes
+            }
+            try scene.animate(world,eye:eye,now:now,mode:game.cameraMode)
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
             let ready = try scene.update(cb,enabled:o.rt)
@@ -448,15 +468,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             #else
             scene.invalid = false
             #endif
-            var stateForView = world.save
             if game.measuring {
                 if probeStart == nil && world.chunks.count >= 49 && world.ready.isEmpty {
                     probeStart = now
                     game.record("T15 warmed · starting camera timer")
                 }
                 stateForView.player = CameraProbe.pose(now-(probeStart ?? now))
+                eye = stateForView.player.camera(world.read)
             }
-            let player = stateForView.player, eye = player.camera(world.read)
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
             let reset = uniformReset || (previous?.params.w ?? 0) != flag(o.path)
                 || simd_distance(oldPosition,eye)>3
@@ -482,6 +501,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
             #endif
             let actual = t.output[i%t.output.count]
+            if game.capture && game.cameraMode == .photo {
+                game.capture = false
+                game.takePhoto(actual,on:p.queue)
+            }
             #if canImport(MetalFX)
             if let generated = t.generated {
                 let fx = try checked(p.queue.makeCommandBuffer())

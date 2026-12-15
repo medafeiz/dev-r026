@@ -54,9 +54,9 @@ final class Geometry {
             invalid = true
         }
     }
-    func animate(_ world: World,eye: V3,now: Double) throws {
+    func animate(_ world: World,eye: V3,now: Double,mode: CameraMode) throws {
         let player = world.save.player
-        let visible = player.third && simd_distance(eye,player.eyes)>0.64
+        let visible = (player.third || mode == .cinema) && mode != .photo && simd_distance(eye,player.eyes)>0.64
         let animals = world.save.fauna?.animals ?? []
         if !visible && !showedPlayer && now-actorTime<0.08 { return }
         actorTime = now; showedPlayer = visible

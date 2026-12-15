@@ -375,12 +375,12 @@ final class World {
             }
         }
     }
-    func update(_ dt: Float, _ input: Controls) {
+    func update(_ dt: Float, _ input: Controls,lockPlayer: Bool = false) {
         guard chunks[tile(cell(save.player.position))] != nil else { return }
         var player = save.player
         let old = player.position
         let downward = -player.velocity
-        player.tick(dt,input,read)
+        if !lockPlayer { player.tick(dt,input,read) }
         save.player = player
         let wet = medium(at:player.position+V3(0,0.6,0)) == .water
         pose.tick(dt,player,from:old,wet:wet)

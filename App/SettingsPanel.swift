@@ -55,6 +55,7 @@ struct SettingsPanel: View {
                 slide("Control size",\.size,0.7...1.4)
                 toggle("Left-handed layout",\.left)
                 toggle("Sound",\.sound)
+                Toggle("Cinematic view after 30 seconds idle",isOn:$game.autoCinema)
                 toggle("Performance overlay",\.debug)
                 HUDSettings(game:game)
             }

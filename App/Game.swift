@@ -85,6 +85,52 @@ final class Game: ObservableObject {
     @Published var session = UUID()
     @Published var active = true
     var pad = Controls()
+    var camera = CameraRig()
+    @Published var cameraMode = CameraMode.player
+    @Published var autoCinema = UserDefaults.standard.object(forKey:"autoCinema") as? Bool ?? true {
+        didSet { prefs.set(autoCinema,forKey:"autoCinema") }
+    }
+    @Published var photoExposure: Float = 1
+    @Published var photoFOV: Float = 85
+    @Published var photoURL: URL?
+    @Published var photoNotice = ""
+    @Published var savingPhoto = false
+    var capture = false
+    var touching = false
+    func activity() {
+        camera.lastInput = CACurrentMediaTime()
+        if cameraMode == .cinema { exitCamera() }
+    }
+    func exitCamera() {
+        camera.reset(CACurrentMediaTime())
+        cameraMode = .player
+        capture = false; pad = Controls(); cut += 1
+    }
+    func viewScene(_ mode: CameraMode) {
+        guard let world, !measuring else { return }
+        if mode == .cinema && !world.safeForCinema { note("Stand on safe ground to enter cinematic mode."); return }
+        if panel != .play { resume() }
+        pad = Controls(); cut += 1
+        camera.start = CACurrentMediaTime()
+        camera.mode = mode
+        if mode == .photo {
+            photoFOV = options.fov; photoExposure = options.exposure
+            photoNotice = ""; photoURL = nil
+            var p = world.save.player
+            p.third = false; p.flying = true; p.grounded = false; p.velocity = 0
+            camera.photo = p
+        }
+        cameraMode = mode
+    }
+    func updateCamera(_ now: Double) {
+        guard let world,!paused,!measuring else { return }
+        if cameraMode == .cinema {
+            if !world.safeForCinema { exitCamera() }
+            return
+        }
+        if touching || pad.walk != .zero || pad.jump || pad.crouch { camera.lastInput = now }
+        if camera.shouldOrbit(now,enabled:autoCinema,playing:true,safe:world.safeForCinema) { viewScene(.cinema) }
+    }
     private(set) var measuring = false
     private var preProbeOptions: Options?
     func beginProbe() {
@@ -279,11 +325,14 @@ final class Game: ObservableObject {
     }
     func resume() {
         guard suspension == nil else { return }
+        camera.lastInput = CACurrentMediaTime()
         cut += 1; pad = Controls(); panel = .play
         prefs.set(true,forKey:"playing")
         if options.sound { audio.start() }
     }
     func pause() {
+        if cameraMode != .player { exitCamera() }
+        touching = false
         suspension = nil
         if world != nil {
             if panel == .play { panel = .pause }

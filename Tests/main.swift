@@ -389,6 +389,26 @@ layout[.move].visible = false
 let savedLayout = HUDLayout.restore(try JSONEncoder().encode(layout))
 precondition(savedLayout[.jump].x == 0.28 && !savedLayout[.move].visible)
 print("PASS named look lifecycle and independent HUD persistence")
+var rig = CameraRig()
+rig.reset(5)
+precondition(!rig.shouldOrbit(34.999,enabled:true,playing:true,safe:true))
+precondition(rig.shouldOrbit(35,enabled:true,playing:true,safe:true))
+precondition(!rig.shouldOrbit(35,enabled:true,playing:true,safe:false))
+precondition(!rig.shouldOrbit(35,enabled:true,playing:false,safe:true))
+precondition(!rig.shouldOrbit(35,enabled:false,playing:true,safe:true))
+let still = Player(position:V3(0.5,1,0.5))
+let orbit = rig.orbit(still,at:0) { $0.z >= 2 ? .basalt : .air }
+precondition(orbit.1.z < 1.71 && orbit.1.z > 1 && orbit.0.position == still.position)
+var pan = Controls()
+pan.walk.y = 1; pan.turn.x = 0.1
+rig.photo = still; rig.photo?.flying = true
+rig.fly(pan,creative:false) { _ in .air }
+precondition(rig.photo?.position == still.position && rig.photo?.yaw == 0.1)
+rig.fly(pan,creative:true) { _ in .air }
+precondition(rig.photo?.position != still.position)
+rig.reset(70)
+precondition(rig.photo == nil && !rig.shouldOrbit(71,enabled:true,playing:true,safe:true))
+print("PASS idle threshold, orbit collision and isolated photo movement")
 let prior = Options()
 var proposal = prior
 proposal.linear = true
