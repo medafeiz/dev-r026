@@ -1,22 +1,35 @@
 #!/bin/bash
 # The device archive is validated and uploaded independently before smoke.
 set -euo pipefail
+family="${1:-iPhone}"
+app="$PWD/build/Sim/Build/Products/Release-iphonesimulator/MedalightRT.app"
 xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
-phone=$(python3 - "$RUNNER_TEMP/devices.json" <<'PY'
+phone=$(python3 - "$RUNNER_TEMP/devices.json" "$family" <<'PY'
 import json, sys
 devices = json.load(open(sys.argv[1]))['devices']
 phones = [d for runtime, bucket in devices.items() if 'iOS' in runtime
-          for d in bucket if d['name'].startswith('iPhone')]
-print(next((d['udid'] for d in phones if d['name']=='iPhone 16 Pro'), phones[-1]['udid']))
+          for d in bucket if d['name'].startswith(sys.argv[2])]
+if not phones:
+    raise SystemExit(f'No available {sys.argv[2]} simulator')
+model = 'iPhone 16 Pro' if sys.argv[2] == 'iPhone' else 'iPad Pro 11-inch (M4)'
+chosen = next((d for d in phones if d['name'] == model), phones[-1])
+print("T16 simulator", chosen["name"], file=sys.stderr)
+print(chosen['udid'])
 PY
 )
 xcrun simctl boot "$phone"
-xcodebuild -quiet -project MedalightRT.xcodeproj -scheme MedalightRT \
-  -configuration Release -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-  -derivedDataPath build/Sim EXCLUDED_SOURCE_FILE_NAMES=Transport.metal \
-  CODE_SIGNING_ALLOWED=NO build
+trap 'xcrun simctl shutdown "$phone" || true' EXIT
+if [[ "$family" == iPhone ]]; then
+  xcodebuild -quiet -project MedalightRT.xcodeproj -scheme MedalightRT \
+    -configuration Release -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+    -derivedDataPath build/Sim EXCLUDED_SOURCE_FILE_NAMES=Transport.metal \
+    CODE_SIGNING_ALLOWED=NO build
+else
+  mkdir -p iPad
+  cd iPad
+fi
 xcrun simctl bootstatus "$phone" -b
-xcrun simctl install "$phone" build/Sim/Build/Products/Release-iphonesimulator/MedalightRT.app
+xcrun simctl install "$phone" "$app"
 id=com.medalightrt.app
 xcrun simctl launch "$phone" "$id"
 sleep 6

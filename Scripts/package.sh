@@ -20,6 +20,14 @@ test "$(readkey CFBundleShortVersionString)" = 1.1
 test "$(readkey MinimumOSVersion)" = 18.0
 test "$(readkey CFBundleExecutable)" = MedalightRT
 test "$(readkey DTPlatformName)" = iphoneos
+python3 - "$plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'rb') as handle:
+    family = plistlib.load(handle)['UIDeviceFamily']
+if not {1, 2}.issubset(family):
+    raise SystemExit(f"Missing iPhone or iPad in UIDeviceFamily {family}")
+print("T16 device package supports iPhone and iPad", family)
+PY
 test "$(lipo -archs "$app/MedalightRT")" = arm64
 test -x "$app/MedalightRT"
 test -s "$app/default.metallib"

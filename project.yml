@@ -26,7 +26,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.medalightrt.app
         PRODUCT_NAME: MedalightRT
         SWIFT_VERSION: "5.0"
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: YES
         GENERATE_INFOPLIST_FILE: NO
         MTL_LANGUAGE_REVISION: Metal32
         MTL_FAST_MATH: NO

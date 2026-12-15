@@ -9,7 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 32
+    timeout-minutes: 48
     steps:
       - uses: actions/checkout@v5
         with:
@@ -48,6 +48,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
       - name: Validate unsigned device package
+        id: device
         run: bash Scripts/package.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -55,8 +56,27 @@ jobs:
           path: build/Release/MedalightRT.ipa
           if-no-files-found: error
       - name: Simulator launch and raster smoke check
+        id: phone
         timeout-minutes: 15
         run: bash Scripts/smoke.sh
+      - name: Compile shared engine for arm64 Mac Catalyst
+        if: "!cancelled() && steps.device.outcome == 'success'"
+        timeout-minutes: 8
+        run: |
+          set -eo pipefail
+          xcodebuild -quiet -project MedalightRT.xcodeproj -scheme MedalightRT \
+            -configuration Release -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            -derivedDataPath build/Host ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee catalyst.log
+          root=build/Host/Build/Products/Release-maccatalyst/MedalightRT.app/Contents
+          test -s "$root/Resources/default.metallib"
+          test "$(lipo -archs "$root/MacOS/MedalightRT")" = arm64
+          xcrun vtool -show-build "$root/MacOS/MedalightRT" | tee -a catalyst.log
+          grep -q MACCATALYST catalyst.log
+      - name: iPad simulator raster and settings checks
+        if: "!cancelled() && steps.phone.outcome == 'success'"
+        timeout-minutes: 15
+        run: bash Scripts/smoke.sh iPad
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -70,3 +90,5 @@ jobs:
             observatory.png
             photo.png
             simulator.log
+            catalyst.log
+            iPad/
