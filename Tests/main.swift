@@ -102,12 +102,40 @@ var route = ProbeClock()
 route.advance(0,ready:false,view:0)
 precondition(route.seconds == nil)
 route.advance(4,ready:true,view:0)
+precondition(route.projected(8,view:0)==4 && route.seconds==0)
 route.advance(59,ready:true,view:0)
+precondition(route.projected(90,view:1)==55)
 route.advance(90,ready:true,view:1)
 precondition(route.seconds==55 && route.phase.contains("Stationary"))
 route.advance(95,ready:true,view:1)
 precondition(route.seconds==60 && route.phase.contains("Moving"))
 print("PASS T15 warmup, pause exclusion and motion boundary")
+do {
+    let coast = CameraProbe.field()
+    precondition(coast.valid && coast.fauna?.animals.count == 5 && coast.terrain.seed==170450)
+    for animal in coast.fauna?.animals ?? [] {
+        let foot = cell(animal.position)
+        precondition(coast.edits[foot] == .air && coast.edits[foot &- Cell(0,1,0)] == .turf)
+    }
+    var chunks = [Tile:Chunk]()
+    var previous = coast.player
+    var water = false, trees = false
+    for frame in 0...900 {
+        let p = CameraProbe.fieldPose(60+Double(frame)/30)
+        let tileKey = tile(cell(p.eyes))
+        if chunks[tileKey] == nil { chunks[tileKey] = coast.terrain.generate(tileKey,edits:coast.edits) }
+        let chunk = chunks[tileKey]!
+        let eye = cell(p.eyes)
+        precondition(chunk[eye] == .air && simd_distance(previous.position,p.position)<0.51)
+        if chunk[Cell(eye.x,58,eye.z)] == .water { water = true }
+        if !trees {
+            for y: Int32 in 60...80 where chunk[Cell(eye.x,y,eye.z)] == .leaves { trees = true }
+        }
+        previous = p
+    }
+    precondition(previous.position == coast.player.position && chunks.count>16 && water && trees)
+    print("PASS T15 coastal route, clearing, fauna, forest and water across",chunks.count,"tiles")
+}
 precondition(initialProbe.position == CameraProbe.pose(60).position)
 precondition(initialProbe.position != CameraProbe.pose(67).position)
 let chamber = CameraProbe.diffuseRoom()

@@ -7,10 +7,13 @@ struct ProbeClock {
     private var previous: Double?
     private var cut = -1
     private(set) var seconds: Double?
+    func projected(_ now: Double,view: Int) -> Double {
+        guard let seconds,cut == view,let previous else { return seconds ?? 0 }
+        return seconds+max(0,now-previous)
+    }
     mutating func advance(_ now: Double,ready: Bool,view: Int) {
         guard seconds != nil || ready else { return }
-        let dt = view == cut ? max(0,now-(previous ?? now)) : 0
-        seconds = (seconds ?? 0)+dt
+        seconds = projected(now,view:view)
         previous = now
         cut = view
     }
@@ -22,6 +25,38 @@ struct ProbeClock {
 
 /// Development-only repeatable Observatory camera. Does not write a player transform.
 struct CameraProbe {
+    // Disposable seed and clearing. Use normal world generation and streaming
+    // along the route so motion tests include tile uploads and AS rebuilds.
+    static func field() -> Save {
+        var terrain = Terrain()
+        terrain.seed = 170450
+        var state = Save("Coastal flight",terrain)
+        state.player = fieldPose(0)
+        for x: Int32 in -6...6 {
+            for z: Int32 in -5...8 {
+                for y: Int32 in 62...79 {
+                    state.edits[Cell(x,y,z)] = y>66 ? .air : y==66 ? .turf : .earth
+                }
+            }
+        }
+        var herd = Fauna()
+        for (index,kind) in [Species.tapir,.cow,.sheep,.chicken,.rabbit].enumerated() {
+            let position = V3(Float(index*2)-3.5,67,Float(index%2)*2-1)
+            herd.animals.append(Animal(kind:kind,position:position,yaw:2.5-Float(index)*0.4))
+        }
+        state.fauna = herd
+        return state
+    }
+    static func fieldPose(_ seconds: Double) -> Player {
+        let t = Float(max(0,seconds-60).truncatingRemainder(dividingBy:30))
+        let rise = min(1,min(t,30-t)/3)
+        let height = rise*rise*(3-2*rise)
+        let angle = limited((t-3)/24,0,1)*2*Float.pi
+        var p = Player(position:V3(0.5+54*sin(angle),67+17*height,6.5-54*(1-cos(angle))))
+        p.yaw = angle; p.pitch = -0.16-0.42*height
+        p.flying = true
+        return p
+    }
     static let receiver = V3(2.5,34.5,-4)
     static func diffusePose(_ seconds: Double) -> Player {
         let angle = Float(max(0,seconds-60).truncatingRemainder(dividingBy:30))*Float.pi/15

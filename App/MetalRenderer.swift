@@ -714,6 +714,13 @@ final class Renderer: NSObject, MTKViewDelegate {
             let requestedRate = t.generated != nil ? cap*2 : cap
             let hz = maxHz % requestedRate == 0 ? requestedRate : maxHz
             if view.preferredFramesPerSecond != hz { view.preferredFramesPerSecond = hz }
+            if game.measuringField {
+                // Only the unsaved validation world follows this camera.
+                // Advance the stream center before constructing this frame.
+                let elapsed = probeClock.projected(now,view:game.cut)
+                world.save.player = CameraProbe.fieldPose(elapsed)
+                world.save.climate?.elapsed = elapsed
+            }
             world.stream(o.distance)
             let uniformReset = lastCut != game.cut || previous == nil
             let scene = p.geometry
@@ -751,8 +758,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 warmed = cold && probeClock.seconds != nil
                 if warmed { game.record("T15 reference terrain resident · starting camera timer") }
                 let elapsed = probeClock.seconds ?? 0
-                stateForView.player = game.measuringDiffuse ? CameraProbe.diffusePose(elapsed) : CameraProbe.pose(elapsed)
-                eye = stateForView.player.camera(world.read)
+                if !game.measuringField {
+                    stateForView.player = game.measuringDiffuse ? CameraProbe.diffusePose(elapsed) : CameraProbe.pose(elapsed)
+                    eye = stateForView.player.camera(world.read)
+                }
             }
             world.refreshLights(at:eye)
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye

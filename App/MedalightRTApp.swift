@@ -19,6 +19,10 @@ struct MedalightRTApp: App {
                         game.beginProbe()
                         return
                     }
+                    if CommandLine.arguments.contains("--validation-coast") {
+                        game.beginProbe(field:true)
+                        return
+                    }
                     #if targetEnvironment(simulator)
                     if CommandLine.arguments.contains("--observatory") {
                         game.options = .profile(.low)
@@ -162,6 +166,8 @@ private struct Root: View {
                 .disabled(!game.features.hardware)
             Button("T15 · Camera with FG requested") { game.beginProbe(interpolate:true) }
             Button("T15 · Camera without FG") { game.beginProbe(interpolate:false) }
+            Button("T15 · Coast with FG requested") { game.beginProbe(field:true,interpolate:true) }
+            Button("T15 · Coast without FG") { game.beginProbe(field:true,interpolate:false) }
             Button("Cancel",role:.cancel) {}
         } message: {
             Text("Original materials, fixed settings and a temporary scene. Motion starts after 60 seconds. Pause to export the log.")

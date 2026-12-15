@@ -147,12 +147,14 @@ final class Game: ObservableObject {
     }
     private(set) var measuring = false
     private(set) var measuringDiffuse = false
+    private(set) var measuringField = false
     private var preProbeOptions: Options?
     private var probeFile: URL?
-    func beginProbe(diffuse: Bool = false,interpolate: Bool? = nil) {
+    func beginProbe(diffuse: Bool = false,field: Bool = false,interpolate: Bool? = nil) {
         guard world == nil else { return }
         measuring = true
         measuringDiffuse = diffuse
+        measuringField = field && !diffuse
         probeFile = folder.appendingPathComponent("Medalight-Validation-"+UUID().uuidString+".log")
         preProbeOptions = options
         options = Options()
@@ -165,6 +167,11 @@ final class Game: ObservableObject {
             start(CameraProbe.diffuseRoom())
             record("T04 baffled room seed 404 · 60s static and 30s motion loop · 2 diffuse bounces")
             if !features.hardware { record("T04 blocked · hardware ray tracing unavailable") }
+            return
+        }
+        if measuringField {
+            start(CameraProbe.field())
+            record("T15 coastal seed 170450 · 60s stationary herd then 30s loops with streaming and water · FG requested \(options.interpolate)")
             return
         }
         var terrain = Terrain()
@@ -256,7 +263,7 @@ final class Game: ObservableObject {
         if measuring {
             record("End validation")
             probeFile = nil
-            measuring = false; measuringDiffuse = false
+            measuring = false; measuringDiffuse = false; measuringField = false
             options = preProbeOptions ?? .profile(.medium)
             preProbeOptions = nil
             world = nil; panel = .worlds; refresh()
