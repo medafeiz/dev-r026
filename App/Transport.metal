@@ -3,7 +3,7 @@
 using namespace raytracing;
 using Scene = instance_acceleration_structure;
 
-Hit trace(Scene scene,float3 p,float3 d,float reach) {
+Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
     ray r;
     r.origin=p;
     r.direction=d;
@@ -12,9 +12,17 @@ Hit trace(Scene scene,float3 p,float3 d,float reach) {
     intersector<triangle_data,instancing> query;
     query.assume_geometry_type(geometry_type::triangle);
     query.accept_any_intersection(false);
-    auto hit=query.intersect(r,scene,255);
-    if(hit.type==intersection_type::none) return {p+d*reach,0,reach};
-    return {p+d*hit.distance,uint(*(const device float*)hit.primitive_data),hit.distance};
+    // Closest-hit continuation keeps the same coverage predicate as raster
+    // while retaining fast opaque intersections for the usual solid hit.
+    for(int pass=0;pass<32 && r.min_distance<reach;pass++) {
+        auto hit=query.intersect(r,scene,255);
+        if(hit.type==intersection_type::none) break;
+        uint code=uint(*(const device float*)hit.primitive_data);
+        float3 point=p+d*hit.distance;
+        if(covered(code,point,atlas.tex)) return {point,code,hit.distance};
+        r.min_distance=hit.distance+0.0005f;
+    }
+    return {p+d*reach,0,reach};
 }
 
 float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f) {
@@ -22,7 +30,7 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f) {
     float remaining=f.effects.y;
     uint inside=0;
     for(int i=0;i<8 && remaining>0.004;i++) {
-        Hit h=trace(scene,p,d,remaining);
+        Hit h=trace(scene,atlas,p,d,remaining);
         if(!h.code) return result;
         if(f.effects.w==0) return 0;
         Surface s=material(h,-d,atlas,f);
@@ -69,7 +77,7 @@ float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
             if(rnd(seed)>survival) break;
             throughput/=survival;
         }
-        Hit h=trace(scene,s.p,wi,f.gi.w);
+        Hit h=trace(scene,atlas,s.p,wi,f.gi.w);
         if(!h.code) { sum+=throughput*skyLight(wi,f,false); break; }
         wo=-wi;
         s=material(h,wo,atlas,f);
@@ -90,7 +98,7 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
         if(nv<=0 || nl<=0 || vh<=0) break;
         // GGX half-vector PDF, including the reflection Jacobian.
         throughput*=fresnel(f0(s),vh)*smith(nv,a2)*smith(nl,a2)*vh/max(1e-5f,nv*dot(s.n,h));
-        Hit hit=trace(scene,s.p,wi,f.spec.w);
+        Hit hit=trace(scene,atlas,s.p,wi,f.spec.w);
         if(!hit.code) { sum+=throughput*skyLight(wi,f,false); break; }
         wo=-wi;
         s=material(hit,wo,atlas,f);
@@ -126,7 +134,7 @@ kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
     float3 d=-f.sun.xyz, weight=1;
     uint m=0;
     for(int i=0;i<=int(f.limits.z);i++) {
-        Hit h=trace(scene,p,d,126);
+        Hit h=trace(scene,atlas,p,d,126);
         if(!h.code) return;
         weight*=exp(-absorption(m)*h.t);
         Surface s=material(h,-d,atlas,f);
@@ -145,7 +153,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
     float3 weight=1, sum=0;
     for(int i=0;i<int(f.limits.z);i++) {
         d=crossInterface(s,d,m,weight);
-        Hit hit=trace(scene,s.p,d,f.medium.w);
+        Hit hit=trace(scene,atlas,s.p,d,f.medium.w);
         sum+=weight*haze(float3(0),m,hit.t);
         weight*=exp(-absorption(m)*hit.t);
         if(!hit.code) return sum+weight*skyLight(d,f,true);
@@ -191,12 +199,12 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     float3 d=normalize(p-f.eye.xyz);
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
-    if(f.params.w>0 && code<8192) h=trace(scene,f.eye.xyz,d,f.medium.w*1.5);
+    Atlas atlas={tex,smp};
+    if(f.params.w>0 && code<8192) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
     float3 albedo=0;
     float3 c=skyLight(d,f,true);
     if(h.code) {
-        Atlas atlas={tex,smp};
         uint seed=tid.x+tid.y*7589u+uint(f.params.x)*127819u;
         Surface s=material(h,-d,atlas,f);
         c=lighting(s,-d,scene,atlas,shadow,f,seed,true);
@@ -214,7 +222,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             float ao=1;
             for(int i=0;i<int(f.medium.x);i++) {
                 float a=rnd(seed), b=rnd(seed);
-                Hit occ=trace(scene,p,direction(s.n,sqrt(a),2*pi*b),f.medium.y);
+                Hit occ=trace(scene,atlas,p,direction(s.n,sqrt(a),2*pi*b),f.medium.y);
                 if(occ.code) ao-=(1-occ.t/f.medium.y)/f.medium.x;
             }
             c+=ao*diffuse(s)*skyLight(s.n,f,false)*0.48;

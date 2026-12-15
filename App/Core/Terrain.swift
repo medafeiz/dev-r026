@@ -22,6 +22,27 @@ enum Block: UInt8, CaseIterable, Codable {
         }
     }
     var medium: Bool { self == .water || self == .glass || self == .amber }
+    var plant: Bool { self == .grass || self == .flower }
+    var cutout: Bool { plant || self == .leaves }
+    func coverage(_ u: Int,_ v: Int) -> UInt8 {
+        switch self {
+        case .leaves:
+            return ((u*37+v*17+u*v*13) % 23 < 5) ? 0 : 255
+        case .grass:
+            let rise = 15-v
+            for blade in 0..<5 where rise < 7+(blade*7)%9 {
+                let x = 2+blade*3+(blade-2)*rise/9
+                if abs(u-x) <= (rise < 5 ? 1 : 0) { return 255 }
+            }
+            return 0
+        case .flower:
+            let dx = abs(u-8), dy = abs(v-5)
+            let petal = dx+dy <= 5 && (dx <= 1 || dy <= 1 || dx+dy <= 4)
+            let stem = v>=6 && (u==8 || (v>9 && v<14 && abs(u-8)==v-9))
+            return petal || stem ? 255 : 0
+        default: return 255
+        }
+    }
     var solid: Bool { self != .air && self != .water && self != .flower && self != .grass }
     var rgb: UInt32 {
         [0,0x71ac54,0x926341,0x686477,0xe7c992,0xe6f6ff,0x855037,0x437938,
@@ -194,8 +215,24 @@ struct Chunk {
                     p[axis] += layer; p[v] += row
                     while p[u] < origin[u]+16 {
                         let b = self[p], other = self[p &+ normal]
+                        if b.plant {
+                            // Two perpendicular, double-sided cutout cards share their
+                            // world-space texture coordinates across raster and RT.
+                            if face == 0 || face == 4 {
+                                var a = V3(p)
+                                a[axis] += 0.5
+                                var du = V3.zero
+                                du[u] = 1
+                                let dv = V3(0,1,0)
+                                let code = Float(Int(b.rawValue)*8+face)
+                                let q = V4(a,code), r = V4(a+du,code), s = V4(a+du+dv,code), t = V4(a+dv,code)
+                                vertices.append(contentsOf:[q,r,s,q,s,t])
+                            }
+                            p[u] += 1
+                            continue
+                        }
                         if b == .air || b == other || (p.y == 0 && face == 3) ||
-                            (other != .air && (!other.medium || (b.medium && b.rawValue < other.rawValue))) {
+                            (other != .air && !other.cutout && (!other.medium || (b.medium && b.rawValue < other.rawValue))) {
                             p[u] += 1
                             continue
                         }
@@ -208,7 +245,7 @@ struct Chunk {
                         }
                         var du = V3.zero, dv = V3.zero
                         du[u] = Float(p[u]-start); dv[v] = 1
-                        let code = Float(Int(b.rawValue)*8 + face + Int(other.rawValue)*256)
+                        let code = Float(Int(b.rawValue)*8 + face + (other.medium ? Int(other.rawValue)*256 : 0))
                         let q = V4(a,code), r = V4(a+du,code), s = V4(a+du+dv,code), t = V4(a+dv,code)
                         vertices.append(contentsOf: [q,r,s,q,s,t])
                     }

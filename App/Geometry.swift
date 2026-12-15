@@ -173,8 +173,9 @@ func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue) thro
                 let noise = ((u*17+v*127+key*43) ^ (u*v*13+v*v*5))%29-14
                 let vein = b == .bark && u%4==1 || b == .tile && (u==0 || v==0)
                 let delta = (b.medium || b == .mirror) ? 0 : noise - (vein ? 30 : 0)
-                let color: [UInt8] = [base.x,base.y,base.z].map { UInt8(clamping:Int($0*255)+delta) }
-                let alpha: UInt8 = b == .water ? 34 : b.medium ? 12 : 255
+                let paint = b == .flower && v>7 ? Block.grass.base : base
+                let color: [UInt8] = [paint.x,paint.y,paint.z].map { UInt8(clamping:Int($0*255)+delta) }
+                let alpha: UInt8 = b == .water ? 9 : b.medium ? 6 : b.coverage(u,v)
                 let mer: [UInt8] = [b == .mirror || b == .copper ? 255 : 0,b == .lamp ? 255 : 0,
                                     b == .mirror ? 12 : b.medium ? 30 : b == .copper ? 73 : 211,255]
                 slices[0] += pack.images[key*4]?.at(x,y,size) ?? (color+[alpha])

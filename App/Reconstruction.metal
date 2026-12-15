@@ -1,10 +1,16 @@
 #include "Surface.h"
-struct Varying { float4 position [[position]]; float code [[flat]]; };
+struct Varying { float4 position [[position]]; float code [[flat]]; float3 world; };
 vertex Varying surfaceVertex(uint i [[vertex_id]],device const float4 *v [[buffer(0)]],
                             constant float4x4 &matrix [[buffer(1)]]) {
-    return {matrix*float4(v[i].xyz,1),v[i].w};
+    return {matrix*float4(v[i].xyz,1),v[i].w,v[i].xyz};
 }
-fragment float surfaceCode(Varying v [[stage_in]]) { return v.code; }
+fragment float surfaceCode(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]]) {
+    if(!covered(uint(v.code),v.world,tex)) discard_fragment();
+    return v.code;
+}
+fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]]) {
+    if(!covered(uint(v.code),v.world,tex)) discard_fragment();
+}
 
 kernel void rasterLight(constant Frame &f [[buffer(0)]],texture2d_array<float> tex [[texture(0)]],
                        depth2d<float> depth [[texture(1)]],texture2d<float,access::read> codes [[texture(2)]],

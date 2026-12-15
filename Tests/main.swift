@@ -25,6 +25,16 @@ precondition(tile(Cell(-1,0,-17)) == Tile(-1,-2))
 config.kind = .flat
 let flat = config.generate(.zero,edits:[:])
 precondition(flat.mesh().count == 16*6)
+for plant in [Block.flower,.grass,.leaves] {
+    var cut = Chunk(.zero)
+    cut[Cell(1,20,1)] = plant
+    precondition(cut.mesh().count == (plant.plant ? 12 : 36))
+    let values = (0..<256).map { plant.coverage($0%16,$0/16) }
+    precondition(values.contains(255) && values.contains(0))
+    cut[Cell(1,19,1)] = .earth
+    precondition(cut.mesh().contains { Int($0.w) == Int(Block.earth.rawValue)*8+2 })
+}
+print("PASS foliage geometry, surface behind cutouts and original alpha masks")
 var state = Save("Check",config)
 let p = Cell(0,57,5)
 state.edits[p] = .lamp

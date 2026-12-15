@@ -54,7 +54,7 @@ private final class Pipelines {
             try device.makeComputePipelineState(function:checked(library.makeFunction(name:name),name))
         }
         surface = try render("surfaceVertex","surfaceCode",.r32Float)
-        shadow = try render("surfaceVertex",nil,.invalid)
+        shadow = try render("surfaceVertex","shadowCoverage",.invalid)
         display = try render("screenVertex","displayColor",.rgba16Float)
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
@@ -185,6 +185,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let e = try checked(cb.makeRenderCommandEncoder(descriptor:pass))
             e.setRenderPipelineState(shadow ? p.shadow : p.surface)
             e.setDepthStencilState(p.depth)
+            e.setFragmentTexture(p.atlas,index:0)
             p.geometry.draw(e,matrix:shadow ? f.light : f.clip,player:player,camera:eye)
             e.endEncoding()
         }

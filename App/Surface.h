@@ -48,6 +48,18 @@ static inline float3 normalFor(uint code) {
     return n;
 }
 static inline bool clearBlock(uint m) { return m>=10 && m<=12; }
+static inline float2 surfaceUV(float3 p,float3 axis) {
+    return float2(abs(axis.x)>0 ? p.z : p.x,abs(axis.y)>0 ? p.z : -p.y);
+}
+static inline bool covered(uint code,float3 p,texture2d_array<float> tex) {
+    uint id=(code>>3u)&31u;
+    if(id<7 || id>9) return true;
+    constexpr sampler mask(coord::normalized,address::repeat,filter::nearest);
+    return tex.sample(mask,surfaceUV(p,normalFor(code)),id*3,level(0)).a>=0.5;
+}
+static inline float3 decodeSRGB(float3 c) {
+    return select(c/12.92f,powr((c+0.055f)/1.055f,float3(2.4f)),c>0.04045f);
+}
 static inline float ior(uint m) { return m==10 ? 1.333 : m==11 ? 1.51 : m==12 ? 1.62 : 1; }
 static inline float3 absorption(uint m) {
     return m==10 ? float3(0.27,0.085,0.038) : m==12 ? float3(0.04,0.45,1.42) :
@@ -63,7 +75,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
     float3 n=dot(axis,outgoing)>0 ? axis : -axis;
     float3 u=abs(axis.x)>0 ? float3(0,0,1) : float3(1,0,0);
     float3 v=abs(axis.y)>0 ? float3(0,0,1) : float3(0,-1,0);
-    float2 uv=float2(dot(h.p,u),dot(h.p,v));
+    float2 uv=surfaceUV(h.p,axis);
     float invSize=max(0.00002f,h.t*f.target.w);
     float2 gradX=float2(invSize/max(0.15f,abs(dot(n,outgoing))),0);
     float2 gradY=float2(0,invSize);
@@ -80,7 +92,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
     if (id==10 && abs(axis.y)>0.5) {
         n=normalize(n+float3(0.065*sin(h.p.x*3.7+f.sky.z*1.9),0,0.049*cos(h.p.z*4.2-f.sky.z*1.5)));
     }
-    return {h.p,n,axis,pow(base.rgb,float3(2.2)),max(0.04f,mer.b),mer.r,mer.g*6,base.a,id,(h.code>>8u)&31u};
+    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,mer.g*6,clearBlock(id) ? base.a : 1.f,id,(h.code>>8u)&31u};
 }
 static inline float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
 static inline float3 f0(Surface s) {
