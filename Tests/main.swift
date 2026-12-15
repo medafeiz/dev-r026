@@ -502,8 +502,10 @@ precondition(looks.items.count == 1 && looks.items[0].options.preset == .custom)
 var layout = HUDLayout()
 layout[.jump].x = 0.28
 layout[.move].visible = false
+layout.outlineOpacity = 0.23
 let savedLayout = HUDLayout.restore(try JSONEncoder().encode(layout))
 precondition(savedLayout[.jump].x == 0.28 && !savedLayout[.move].visible)
+precondition(savedLayout.outlineOpacity == 0.23)
 print("PASS named look lifecycle and independent HUD persistence")
 var rig = CameraRig()
 rig.reset(5)

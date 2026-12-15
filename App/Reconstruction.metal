@@ -244,3 +244,53 @@ fragment float4 displayColor(Full v [[stage_in]],texture2d<float> image [[textur
     constexpr sampler s(filter::linear,address::clamp_to_edge);
     return float4(image.sample(s,v.uv).rgb,1);
 }
+
+// Draw only the visible edges after upscaling / interpolation. Never feed
+// selection into GI, camera effects, temporal reconstruction, FG or photos.
+struct Edge {
+    float4 position [[position]];
+    float4 current;
+    float offset [[center_no_perspective]];
+    float alpha [[flat]];
+};
+static inline float4 unjittered(float4 world,constant Frame &f,float2 size,float blend) {
+    float4 a=f.clip*world;
+    a.xy+=f.jitter.xy*float2(2,-2)*a.w/size;
+    if(blend<=0) return a;
+    float4 b=f.lastClip*world;
+    b.xy+=f.jitter.zw*float2(2,-2)*b.w/size;
+    return mix(a,b,blend);
+}
+vertex Edge outlineVertex(uint id [[vertex_id]],constant Frame &f [[buffer(0)]],
+                          constant float4 &size [[buffer(1)]],constant float2 &style [[buffer(2)]]) {
+    uint edge=id/6, vertexIndex=id%6, axis=edge/4, u=(axis+1)%3, v=(axis+2)%3;
+    float3 a=f.target.xyz;
+    a[u]+=float(edge&1u); a[v]+=float((edge>>1u)&1u);
+    float3 b=a; b[axis]+=1;
+    float3 toEye=mix(f.eye.xyz,f.previous.xyz,style.x)-a;
+    bool front=toEye[u]*((edge&1u)?1.f:-1.f)>0 || toEye[v]*((edge&2u)?1.f:-1.f)>0;
+    float4 p=unjittered(float4(a,1),f,size.zw,style.x);
+    float4 q=unjittered(float4(b,1),f,size.zw,style.x);
+    if(!front || max(p.w,q.w)<=0.05f) return {float4(0,0,-1,1),float4(1),0,0};
+    if(min(p.w,q.w)<0.05f) {
+        float t=(0.05f-p.w)/(q.w-p.w);
+        if(p.w<0.05f) { p=mix(p,q,t); a=mix(a,b,t); }
+        else { q=mix(p,q,t); b=mix(a,b,t); }
+    }
+    float2 line=(project(q)-project(p))*size.xy;
+    float2 perpendicular=float2(-line.y,line.x)/max(length(line),0.001f);
+    float side=vertexIndex==2 || vertexIndex>=4 ? 1.f : -1.f;
+    bool end=vertexIndex==1 || vertexIndex==2 || vertexIndex==4;
+    float4 pos=end ? q : p;
+    pos.xy+=side*perpendicular*float2(2,-2)*pos.w/size.xy;
+    return {pos,f.clip*float4(end ? b : a,1),side,style.y};
+}
+fragment float4 outlineColor(Edge v [[stage_in]],depth2d<float> depth [[texture(1)]]) {
+    float2 uv=project(v.current);
+    if(v.current.w<=0 || any(uv<0) || any(uv>=1)) discard_fragment();
+    uint2 q=uint2(uv*float2(depth.get_width(),depth.get_height()));
+    float z=v.current.z/v.current.w;
+    if(depth.read(q)+max(0.000015f,0.003f*(1-z))<z) discard_fragment();
+    float coverage=1-smoothstep(0.f,1.f,abs(v.offset));
+    return float4(1,1,1,v.alpha*coverage);
+}

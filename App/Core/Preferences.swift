@@ -88,12 +88,14 @@ enum Widget: String, CaseIterable, Codable {
 
 struct HUDLayout: Codable {
     private var placements = [Widget:Placement]()
+    var outlineOpacity: Double?
     subscript(_ id: Widget) -> Placement {
         get { placements[id] ?? id.initial }
         set { if newValue.valid { placements[id] = newValue } }
     }
     static func restore(_ data: Data?) -> HUDLayout {
         guard let data,let layout = try? JSONDecoder().decode(HUDLayout.self,from:data),
+              (0...1).contains(layout.outlineOpacity ?? 0.35),
               layout.placements.values.allSatisfy(\.valid) else { return HUDLayout() }
         return layout
     }

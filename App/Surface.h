@@ -358,7 +358,5 @@ static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<fl
         }
         air+=scatter/6.f;
     }
-    float3 edge=abs(h.p-f.target.xyz-0.5);
-    if(all(edge<=0.502) && int(edge.x>0.472)+int(edge.y>0.472)+int(edge.z>0.472)>=2) c+=0.43;
     return haze(mix(c,air,amount),uint(f.medium.z),h.t);
 }

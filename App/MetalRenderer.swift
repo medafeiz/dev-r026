@@ -40,7 +40,7 @@ private final class Pipelines {
         if tick != lastTick { slices = layout.slices(tick); lastTick = tick }
     }
     let depth: MTLDepthStencilState
-    let surface, shadow, display: MTLRenderPipelineState
+    let surface, shadow, display, outline: MTLRenderPipelineState
     let raster, resolve, post, guides: MTLComputePipelineState
     let rt, photons: MTLComputePipelineState?
     let map: MTLBuffer
@@ -58,6 +58,12 @@ private final class Pipelines {
             desc.vertexFunction = try checked(library.makeFunction(name:name),name)
             if let pixel { desc.fragmentFunction = try checked(library.makeFunction(name:pixel),pixel) }
             desc.colorAttachments[0].pixelFormat = format
+            if name == "outlineVertex" {
+                desc.colorAttachments[0].isBlendingEnabled = true
+                desc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+                desc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+                desc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            }
             if format != .rgba16Float { desc.depthAttachmentPixelFormat = .depth32Float }
             return try device.makeRenderPipelineState(descriptor:desc)
         }
@@ -67,6 +73,7 @@ private final class Pipelines {
         surface = try render("surfaceVertex","surfaceCode",.r32Float)
         shadow = try render("surfaceVertex","shadowCoverage",.invalid)
         display = try render("screenVertex","displayColor",.rgba16Float)
+        outline = try render("outlineVertex","outlineColor",.rgba16Float)
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
         rt = capable ? try? kernel("transport") : nil
@@ -358,7 +365,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         cb.commit()
     }
 
-    private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, generated: Bool) {
+    private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, _ frame: Frame,generated: Bool) {
         guard let drawable = view.currentDrawable, let cmd = p.queue.makeCommandBuffer() else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
@@ -367,6 +374,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         encoder.setRenderPipelineState(p.display)
         encoder.setFragmentTexture(texture,index:0)
         encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
+        let alpha = Float(game.hud.outlineOpacity ?? 0.35)
+        if frame.target.y >= 0,alpha>0,let targets = buffers {
+            var f = frame
+            var size = V4(Float(texture.width),Float(texture.height),Float(targets.size.width),Float(targets.size.height))
+            var style = SIMD2<Float>(generated ? 0.5 : 0,alpha)
+            encoder.setRenderPipelineState(p.outline)
+            encoder.setVertexBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
+            encoder.setVertexBytes(&size,length:16,index:1)
+            encoder.setVertexBytes(&style,length:8,index:2)
+            encoder.setFragmentTexture(targets.depth,index:1)
+            encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:72)
+        }
         encoder.endEncoding()
         #if !targetEnvironment(simulator)
         drawable.addPresentedHandler { [weak self] frame in
@@ -419,8 +438,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
         }
-        if let frame = pending, lastCut == game.cut {
-            pending = nil; present(frame,view,p,generated:false)
+        if let frame = pending, let previous, lastCut == game.cut {
+            pending = nil; present(frame,view,p,previous,generated:false)
             return
         }
         pending = nil
@@ -542,12 +561,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let fx = try checked(p.queue.makeCommandBuffer())
                 t.interpolate(fx,camera,i); submit(fx,2)
                 if !reset {
-                    present(generated,view,p,generated:true)
+                    present(generated,view,p,uniform,generated:true)
                     pending = actual
-                } else { present(actual,view,p,generated:false) }
-            } else { present(actual,view,p,generated:false) }
+                } else { present(actual,view,p,uniform,generated:false) }
+            } else { present(actual,view,p,uniform,generated:false) }
             #else
-            present(actual,view,p,generated:false)
+            present(actual,view,p,uniform,generated:false)
             #endif
             cpuMS = (CACurrentMediaTime()-now)*1000
             if uniformReset { metrics = FrameMetrics() }

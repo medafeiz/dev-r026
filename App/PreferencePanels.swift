@@ -63,6 +63,8 @@ struct HUDSettings: View {
             setting("Vertical",$game.hud[widget].y,0...1)
             setting("Size",$game.hud[widget].scale,0.6...1.8)
             setting("Opacity",$game.hud[widget].alpha,0.15...1)
+            setting("Block edge",Binding(get:{game.hud.outlineOpacity ?? 0.35},
+                set:{game.hud.outlineOpacity = $0}),0...1)
             HStack {
                 Button("Reset control") { game.hud[widget] = widget.initial }
                 Button("Reset layout") { game.hud = HUDLayout() }
