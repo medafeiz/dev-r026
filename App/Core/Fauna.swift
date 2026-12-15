@@ -78,7 +78,7 @@ struct Fauna: Codable {
             }
             animals[i] = a
         }
-        guard step%14==1 && terrain.kind != .observatory else { return }
+        guard step%14==1 && terrain.kind != .observatory && terrain.kind != .laboratory else { return }
         animals.removeAll { !$0.raised && simd_distance_squared($0.position,player)>80*80 }
         guard animals.count<=Self.capacity-2 else { return }
         spawnAttempt &+= 1

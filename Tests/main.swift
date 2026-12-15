@@ -29,6 +29,37 @@ for block in Block.allCases where block.shaped {
     }
 }
 print("PASS rotated optical geometry, unit normals and Float material packing")
+func verifyLab() throws {
+    let lab = Save.laboratory()
+    let restored = try JSONDecoder().decode(Save.self,from:JSONEncoder().encode(lab))
+    precondition(restored.valid && restored.terrain.kind == .laboratory && restored.angles == lab.angles)
+    var optics = OpticalBench(restored.angles ?? [:])
+    func read(_ p: Cell) -> Block { restored.edits[p] ?? .air }
+    let lamps = restored.lamps!.map { ($0.key,$0.value) }
+    let result = optics.scan(lamps,read:read)
+    precondition(result.samples.count == 90)
+    let mirror = Cell(-7,34,0)
+    precondition(result.reading(mirror).x>0)
+    let filtered = result.reading(Cell(-5,34,-3))
+    precondition(filtered.x>0 && filtered.x>filtered.y*3 && filtered.z<filtered.y)
+    precondition(result.samples.contains { $0.internalReflections>0 && $0.surfaces.contains(Cell(9,34,0)) })
+    var straight = OpticalBench()
+    let off = straight.scan(lamps,read:read)
+    precondition(off.reading(mirror) == .zero)
+    func probe(_ block: Block,_ x: Float,_ channel: Int) -> OpticalBench.PathSample {
+        var query = OpticalBench()
+        return query.trace(V3(x,0.5,2),V3(0,0,-1),channel:channel,power:1) { $0 == .zero ? block : .air }
+    }
+    let red = probe(.prism,0.5,0), blue = probe(.prism,0.5,2)
+    precondition(red.surfaces.count == 2 && blue.surfaces.count == 2)
+    precondition(abs(red.points.last!.x-blue.points.last!.x)>0.1)
+    let converge = probe(.convexLens,0.68,1), diverge = probe(.concaveLens,0.68,1)
+    precondition(converge.points.last!.x < 0.68 && diverge.points.last!.x > 0.68)
+    let blocked = optics.scan(lamps) { $0 == Cell(-5,34,1) ? .basalt : read($0) }
+    precondition(blocked.reading(Cell(-5,34,-3)) == .zero)
+    print("PASS Optical Lab rotation, RGB sensor, obstruction, dispersion, lenses and fibre TIR")
+}
+try verifyLab()
 
 var metrics = FrameMetrics()
 for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }

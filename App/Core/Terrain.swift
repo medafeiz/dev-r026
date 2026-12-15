@@ -105,7 +105,7 @@ enum Block: UInt8, CaseIterable, Codable {
     }
 }
 
-enum Landscape: String, Codable, CaseIterable { case islands, flat, observatory }
+enum Landscape: String, Codable, CaseIterable { case islands, flat, observatory, laboratory }
 enum Habitat { case dunes, meadow, cedar, highlands, snowfields, rainforest, crystalCaves }
 struct Terrain: Codable, Equatable {
     // A missing marker decodes as nil, preserving Phase 1 terrain in old saves.

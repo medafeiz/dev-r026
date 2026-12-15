@@ -101,7 +101,8 @@ private struct Root: View {
                         if let world = game.world { SkyPanel(game:game,world:world) }
                     case .fixture:
                         if let w = game.world, let p = w.save.player.target(w.read)?.hit {
-                            LampPanel(game:game,world:w,position:p)
+                            if w.read(p).adjustable { LampPanel(game:game,world:w,position:p) }
+                            else { OpticalPanel(game:game,world:w,position:p) }
                         }
                     case .play: EmptyView()
                     }
@@ -170,6 +171,9 @@ private struct Root: View {
                 Text("Worlds").font(.title2.bold())
                 ScrollView {
                     VStack(alignment:.leading,spacing:8) {
+                        Button { game.start(.laboratory()) } label: {
+                            Label("New Optical Lab",systemImage:"prism.fill").frame(maxWidth:.infinity,alignment:.leading)
+                        }
                         Button {
                             var scene = Terrain(); scene.kind = .observatory; scene.seed = 1
                             game.start(Save("The Observatory",scene))
@@ -238,6 +242,7 @@ private struct Root: View {
         }.scrollContentBackground(.hidden)
     }
     var pause: some View {
+        ScrollView {
         VStack(spacing:14) {
             Text(game.world?.save.name ?? "Paused").font(.largeTitle.bold())
             Text("World paused").font(.caption).foregroundStyle(mint)
@@ -248,8 +253,11 @@ private struct Root: View {
                         .disabled(game.world?.safeForCinema != true)
                 }
             }
-            if let w = game.world, let p = w.save.player.target(w.read)?.hit, w.read(p).adjustable {
-                Button("Adjust "+w.read(p).name,systemImage:"lightbulb") { game.panel = .fixture }
+            if let w = game.world, let p = w.save.player.target(w.read)?.hit,
+               w.read(p).adjustable || w.read(p).shaped || w.read(p) == .sensor {
+                Button("Inspect "+w.read(p).name,systemImage:"lightbulb") { game.panel = .fixture }
+            } else if game.world?.save.terrain.kind == .laboratory {
+                Text("Aim at an instrument, sensor or lamp and pause to inspect it.").font(.caption)
             }
             HStack {
                 Button("Resume",systemImage:"play.fill") { game.resume() }
@@ -259,6 +267,7 @@ private struct Root: View {
             }
             if FileManager.default.fileExists(atPath:game.logs.path) { ShareLink("Export log",item:game.logs) }
             Text(game.stats).font(.caption2.monospaced()).multilineTextAlignment(.center)
+        }
         }
     }
     var packs: some View {

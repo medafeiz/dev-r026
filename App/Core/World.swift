@@ -161,6 +161,18 @@ final class World {
     private var lightCells = [Tile:Set<Cell>]()
     private var lightOrigin: Cell?
     private(set) var lights: [SceneEmitter] = []
+    func inspectOptics(at focus: Cell,angle: Float) -> OpticalBench.Report {
+        var rotations = save.angles ?? [:]
+        if read(focus).shaped { rotations[focus] = angle }
+        var bench = OpticalBench(rotations)
+        let lamps: [(Cell,LampSettings)] = lights.compactMap { source in
+            let p = cell(V3(source.center.x,source.center.y,source.center.z))
+            let lamp = read(p)
+            guard lamp == .beamLamp || lamp == .spotLamp else { return nil }
+            return (p,save.lamps?[p] ?? LampSettings(lamp))
+        }
+        return bench.scan(lamps,read:read)
+    }
     func rotate(_ p: Cell,_ degrees: Float) {
         guard read(p).shaped, (-180...180).contains(degrees) else { return }
         if save.angles == nil { save.angles = [:] }
