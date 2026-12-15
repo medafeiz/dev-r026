@@ -160,6 +160,11 @@ var retry = RetryWindow()
 for i in 0..<3 { precondition(!retry.exhausted); retry.failed(Double(i)) }
 precondition(retry.exhausted && retry.next == 17)
 print("PASS independent thermal, pressure, display and feature policies")
+let prior = Options()
+var proposal = prior
+proposal.linear = true
+let swap = GraphicsChange(before:prior,after:proposal)
+precondition(swap.samplerChanged && !swap.before.linear && swap.after.linear)
 precondition(Quality.performance.scale*1080==540)
 print("PASS streaming, boundary edit persistence, finite water, thermal limits and bad settings")
 print("PASS pack parsing and rejection")

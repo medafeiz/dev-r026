@@ -35,7 +35,8 @@ private final class Pipelines {
     let raster, resolve, post, guides: MTLComputePipelineState
     let rt, photons: MTLComputePipelineState?
     let map: MTLBuffer
-    let sampler: MTLSamplerState
+    private(set) var sampler: MTLSamplerState
+    private var sampled: Options
     init(_ device: MTLDevice, _ o: Options, _ pack: Pack, _ capable: Bool) throws {
         queue = try checked(device.makeCommandQueue())
         atlas = try makeAtlas(device,pack,queue)
@@ -57,18 +58,27 @@ private final class Pipelines {
         display = try render("screenVertex","displayColor",.rgba16Float)
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
-        rt = capable && o.rt ? try? kernel("transport") : nil
-        photons = capable && o.rt ? try? kernel("photons") : nil
+        rt = capable ? try? kernel("transport") : nil
+        photons = capable ? try? kernel("photons") : nil
         map = try checked(device.makeBuffer(length:512*512*4,options:.storageModePrivate))
         let z = MTLDepthStencilDescriptor()
         z.depthCompareFunction = .less; z.isDepthWriteEnabled = true
         depth = try checked(device.makeDepthStencilState(descriptor:z))
+        sampled = o
+        sampler = try Self.makeSampler(device,o)
+    }
+    func updateSampler(_ options: Options) throws {
+        guard sampled.linear != options.linear || sampled.aniso != options.aniso || sampled.mip != options.mip else { return }
+        sampler = try Self.makeSampler(queue.device,options)
+        sampled = options
+    }
+    private static func makeSampler(_ device: MTLDevice,_ o: Options) throws -> MTLSamplerState {
         let sd = MTLSamplerDescriptor()
         sd.sAddressMode = .repeat; sd.tAddressMode = .repeat
         sd.minFilter = o.linear ? .linear : .nearest; sd.magFilter = sd.minFilter
         sd.mipFilter = o.mip ? .linear : .notMipmapped
         sd.maxAnisotropy = o.linear && o.mip ? o.aniso : 1
-        sampler = try checked(device.makeSamplerState(descriptor:sd))
+        return try checked(device.makeSamplerState(descriptor:sd))
     }
 }
 
@@ -83,6 +93,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var gpu: Pipelines?
     private var preparing = false
     private var buffers: Targets?
+    private var previousTargets: Targets?
+    private var outstanding = 0
+    private var staging: UUID?
     private var pending: MTLTexture?
     private var previous: Frame?
     private var index = 0, lastCut = -1, busy = 0, adaptive = 0
@@ -216,6 +229,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         #if !targetEnvironment(simulator)
         gpu?.geometry.invalidateAcceleration()
         #endif
+        if game.change != nil {
+            if let previousTargets { buffers = previousTargets }
+            previousTargets = nil
+            staging = nil
+            game.rollbackOptions(reason)
+            return
+        }
         let now = CACurrentMediaTime()
         retry.failed(now)
         stableSince = 0
@@ -228,15 +248,27 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     private func submit(_ cb: MTLCommandBuffer, _ stage: Int) {
         let token = generation
+        let transaction = staging
+        outstanding += 1
         cb.addCompletedHandler { [weak self, retained = buffers] command in
             _ = retained
             let elapsed = (command.gpuEndTime-command.gpuStartTime)*1000
             let reason = command.error?.localizedDescription
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.outstanding -= 1
                 if stage==0 { self.busy -= 1 }
                 guard token == self.generation else { return }
-                if let reason { self.buffers = nil; self.stop(reason); return }
+                if let reason {
+                    if self.game.change == nil { self.buffers = nil }
+                    self.stop(reason)
+                    return
+                }
+                if stage == 3, let transaction, transaction == self.staging {
+                    self.game.commitOptions(transaction)
+                    self.previousTargets = nil
+                    self.staging = nil
+                }
                 switch stage {
                 case 0: self.gpuMS = elapsed; self.rendered += 1
                 case 1: self.fxMS = elapsed
@@ -275,6 +307,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard !game.paused, let world = game.world, let p = gpu, let device = game.device,
               view.bounds.height>0, view.bounds.width>0 else { return }
         let now = CACurrentMediaTime()
+        if staging != game.change?.id {
+            guard outstanding == 0 else { return }
+            staging = game.change?.id
+            previousTargets = staging == nil ? nil : buffers
+            adaptive = 0
+        }
         let state = ProcessInfo.processInfo.thermalState
         let maxHz = view.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond
         let plan = policy.plan(game.options,hardware:game.features.hardware,
@@ -319,14 +357,19 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         let dims = Dimensions(o,Float(view.bounds.width/view.bounds.height),game.features)
         do {
-            if buffers?.size != dims {
-                guard busy == 0 else { return }
-                let replacement = try Targets(device,dims)
+            let resize = buffers?.size != dims
+            if resize && outstanding != 0 { return }
+            let replacement = resize ? try Targets(device,dims) : nil
+            try p.updateSampler(o)
+            if let replacement {
                 buffers = replacement
                 previous = nil
-                view.drawableSize = CGSize(width:dims.outWidth,height:dims.outHeight)
-                (view.layer as? CAMetalLayer)?.wantsExtendedDynamicRangeContent = o.hdr
                 fxMS = 0; interpMS = 0
+            }
+            let outputSize = CGSize(width:dims.outWidth,height:dims.outHeight)
+            if view.drawableSize != outputSize { view.drawableSize = outputSize }
+            if let layer = view.layer as? CAMetalLayer, layer.wantsExtendedDynamicRangeContent != o.hdr {
+                layer.wantsExtendedDynamicRangeContent = o.hdr
             }
             guard let t = buffers else { return }
             let requestedRate = t.generated != nil ? cap*2 : cap

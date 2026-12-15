@@ -69,7 +69,7 @@ private struct Root: View {
                 VStack(spacing:8) {
                     if game.panel != .worlds && game.panel != .pause {
                         HStack {
-                            Button("Back",systemImage:"chevron.left") { back() }
+                            Button(game.panel == .settings && game.world != nil ? "Apply & resume" : "Back",systemImage:"chevron.left") { back() }
                             Spacer()
                             Text("MEDALIGHT  /  CREATIVE").font(.caption.bold()).tracking(2)
                         }
@@ -97,11 +97,8 @@ private struct Root: View {
     func back() {
         if game.panel == .inventory { game.resume(); return }
         if game.panel == .settings {
-            game.storeOptions()
-            if let save = game.world?.save {
-                game.start(save); game.pause()
-                return
-            }
+            game.applyOptions()
+            return
         }
         game.status = ""
         game.panel = game.world == nil ? .worlds : .pause
@@ -116,7 +113,7 @@ private struct Root: View {
                     config = Terrain(); title = ""; seed = ""; custom = false; game.panel = .create
                 }.buttonStyle(.borderedProminent).foregroundStyle(.black)
                 HStack {
-                    Button("Settings") { game.panel = .settings }
+                    Button("Settings") { game.editOptions() }
                     Button("Materials") { game.panel = .packs }
                 }
             }
@@ -178,8 +175,8 @@ private struct Root: View {
             Text("World paused").font(.caption).foregroundStyle(mint)
             HStack {
                 Button("Resume",systemImage:"play.fill") { game.resume() }
-                Button("Settings",systemImage:"gear") { game.panel = .settings }
-                Button("Save & exit") { game.pause(); game.world = nil; game.panel = .worlds; game.refresh() }
+                Button("Settings",systemImage:"gear") { game.editOptions() }
+                Button("Save & exit") { game.leaveWorld() }
             }
             if FileManager.default.fileExists(atPath:game.logs.path) { ShareLink("Export log",item:game.logs) }
             Text(game.stats).font(.caption2.monospaced()).multilineTextAlignment(.center)

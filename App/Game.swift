@@ -61,6 +61,8 @@ final class Game: ObservableObject {
     let archive: Archive
     let audio = Soundscape()
     @Published var options: Options
+    private(set) var change: GraphicsChange?
+    private var originalOptions: Options?
     @Published var world: World?
     @Published var panel = Panel.worlds
     @Published var worlds: [WorldInfo] = []
@@ -101,6 +103,37 @@ final class Game: ObservableObject {
         if prefs.bool(forKey:"usePack") { importPack(packURL,install:false) }
     }
     func storeOptions() { prefs.set(try? JSONEncoder().encode(options),forKey:"options") }
+    func editOptions() {
+        originalOptions = change?.before ?? options
+        panel = .settings
+    }
+    func applyOptions() {
+        defer { originalOptions = nil }
+        guard world != nil else { storeOptions(); panel = .worlds; return }
+        if let before = originalOptions {
+            change = before == options ? nil : GraphicsChange(before:before,after:options)
+        }
+        resume()
+    }
+    func commitOptions(_ id: UUID) {
+        guard change?.id == id, change?.after == options else { return }
+        storeOptions()
+        change = nil
+        record("Live graphics change applied")
+    }
+    func rollbackOptions(_ reason: String) {
+        guard let change else { return }
+        options = change.before
+        self.change = nil
+        cut += 1
+        pause()
+        note("Could not apply graphics changes. Previous settings restored. "+reason)
+    }
+    func leaveWorld() {
+        pause()
+        if let change { options = change.before; self.change = nil }
+        world = nil; panel = .worlds; refresh()
+    }
     func note(_ text: String) {
         status = text
         record(text)

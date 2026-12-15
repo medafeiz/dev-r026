@@ -14,7 +14,7 @@ enum Quality: String, Codable, CaseIterable {
         }
     }
 }
-struct Options: Codable {
+struct Options: Codable, Equatable {
     var preset = Preset.custom
     var rt = true, path = false, gi = true, reflections = true, transmission = true, shadows = true, ao = false
     var bounces = 2, giSPP: Float = 1, giDiv = 2, giRange: Float = 48, intensity: Float = 1
@@ -69,5 +69,14 @@ struct Options: Codable {
         if !rt { path = false; gi = false; reflections = false; transmission = false; shadows = false; ao = false }
         if !transmission { caustics = 0 }
         if gi { ao = false }
+    }
+}
+
+struct GraphicsChange {
+    let id = UUID()
+    let before: Options
+    let after: Options
+    var samplerChanged: Bool {
+        before.linear != after.linear || before.aniso != after.aniso || before.mip != after.mip
     }
 }
