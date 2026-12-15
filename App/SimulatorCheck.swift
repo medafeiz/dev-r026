@@ -9,7 +9,20 @@ final class SimulatorCheck {
     private var anchor = V3.zero
     private var frozen: Double?
     private var time: Float = 0
+    private var beforeFailure: Options?
+    private var restored = false
+    private(set) var injectFailure = false
     private let token = CommandLine.arguments.last ?? ""
+    func rolledBack(_ game: Game,_ height: Int?) {
+        guard injectFailure else { return }
+        injectFailure = false
+        guard height==720,game.options==beforeFailure,game.panel == .pause,
+              game.change==nil,game.status.contains("Simulator test fault") else {
+            game.record("T03 rollback failed"); pass = 6; return
+        }
+        restored = true
+        game.resume()
+    }
     func shown(_ game: Game,_ dimensions: Dimensions) {
         guard CommandLine.arguments.contains("--observatory"), !game.paused, game.change == nil,
               let w = game.world, w.chunks[.zero] != nil, pass<6 else { return }
@@ -30,6 +43,16 @@ final class SimulatorCheck {
             game.applyOptions()
         case 2:
             guard w.safeForCinema, w.chunks.count>=9 else { return }
+            if beforeFailure == nil {
+                beforeFailure = game.options
+                game.pause(); game.editOptions()
+                game.options.output = 1080; game.options.linear.toggle()
+                injectFailure = true
+                game.applyOptions()
+                return
+            }
+            guard restored else { game.record("T03 missing rollback"); pass = 6; return }
+            game.record("T03 injected failure restored settings, targets and next frame "+token)
             game.record("T03 preserved world through 720-1080-720 raster swaps "+token)
             frozen = w.save.climate?.elapsed; time = w.save.time
             game.viewScene(.photo)

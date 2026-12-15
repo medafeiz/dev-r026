@@ -534,6 +534,14 @@ for automatic in [false,true] {
     requested.interpolate = false
     precondition(at(32,.nominal).presentationRate == 120)
 }
+var realClock = RenderClock()
+precondition(realClock.interval(1,reset:false)==0)
+realClock.submitted(1)
+for step in 1...4 { _ = realClock.interval(1+Double(step)/120,reset:false) }
+precondition(abs(realClock.interval(1.05,reset:false)-0.05)<0.00001)
+realClock.submitted(1.05)
+precondition(realClock.interval(9,reset:true)==0 && realClock.interval(9,reset:false)>0.25)
+print("PASS T07 skipped ticks and acceleration-only work retain real-frame interval")
 var retry = RetryWindow()
 for i in 0..<3 { precondition(!retry.exhausted); retry.failed(Double(i)) }
 precondition(retry.exhausted && retry.next == 17)

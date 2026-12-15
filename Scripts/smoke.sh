@@ -42,6 +42,7 @@ if ! test -s simulator.log; then
 fi
 cat simulator.log
 grep -Fq "$marker" simulator.log
+grep -Fq "T03 injected failure restored settings, targets and next frame $probe" simulator.log
 grep -Fq "$camera" simulator.log
 grep -Fq 'Raster' simulator.log
 grep -Fq 'T11 Metal sample budgets passed' simulator.log

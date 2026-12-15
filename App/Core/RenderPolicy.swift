@@ -38,6 +38,17 @@ struct RenderPolicy {
     }
 }
 
+/// A display tick, generated presentation or acceleration-only submission
+/// never advances the previous real-frame timestamp.
+struct RenderClock {
+    private var previous: Double?
+    func interval(_ now: Double,reset: Bool) -> Double {
+        guard let previous,!reset else { return 0 }
+        return max(0,now-previous)
+    }
+    mutating func submitted(_ now: Double) { previous = now }
+}
+
 /// Bounded retries after an allocation or API error, independent of GPU timing.
 struct RetryWindow {
     private(set) var failures = 0

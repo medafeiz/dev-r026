@@ -124,7 +124,8 @@ private final class Pipelines {
     let actorMotion: MTLRenderPipelineState
     let surface, shadow, display, outline: MTLRenderPipelineState
     let raster, resolve, post, guides: MTLComputePipelineState
-    let rt, photons: MTLComputePipelineState?
+    let library: MTLLibrary
+    var rt, photons: MTLComputePipelineState?
     let map: MTLBuffer
     #if !targetEnvironment(simulator)
     private(set) var measurement: DiffuseMeasurement?
@@ -138,6 +139,7 @@ private final class Pipelines {
         atlas = try makeAtlas(device,pack,queue,layout)
         geometry = Geometry(device)
         let library = try checked(device.makeDefaultLibrary(),"Missing default.metallib")
+        self.library = library
         #if !targetEnvironment(simulator)
         if capable && measure { measurement = try DiffuseMeasurement(device,library) }
         #endif
@@ -165,8 +167,6 @@ private final class Pipelines {
         actorMotion = try render("motionVertex","motionColor",.rg16Float)
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
-        rt = capable ? try? kernel("transport") : nil
-        photons = capable ? try? kernel("photons") : nil
         map = try checked(device.makeBuffer(length:512*512*4,options:.storageModePrivate))
         let z = MTLDepthStencilDescriptor()
         z.depthCompareFunction = .less; z.isDepthWriteEnabled = true
@@ -248,7 +248,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     #if targetEnvironment(simulator)
     private let smoke = SimulatorCheck()
     #endif
-    private var then = CACurrentMediaTime(), start = CACurrentMediaTime()
+    private var clock = RenderClock(), start = CACurrentMediaTime()
     private var rendered = 0, shown = 0, generated = 0, gpuMS = 0.0, cpuMS = 0.0, fxMS = 0.0, interpMS = 0.0
     init(_ game: Game) { self.game = game }
     func prepare() {
@@ -274,7 +274,36 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         }
     }
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { previous = nil }
+    // Recompile a failed kernel on the next bounded retry. Retain already
+    // uploaded geometry, previous settings and the rest of the pipeline.
+    private func prepareRayKernel(_ p: Pipelines, photons: Bool) {
+        guard !preparing else { return }
+        preparing = true
+        let name = photons ? "photons" : "transport"
+        let token = generation, change = game.change?.id
+        let library = p.library
+        DispatchQueue.global(qos:.userInitiated).async { [weak self] in
+            let result = Result {
+                let function = try checked(library.makeFunction(name:name),"Missing kernel "+name)
+                return try library.device.makeComputePipelineState(function:function)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.preparing = false
+                guard self.generation == token, self.gpu === p else { return }
+                switch result {
+                case .success(let pipeline):
+                    if photons { p.photons = pipeline } else { p.rt = pipeline }
+                    self.game.record("Metal pipeline ready · "+name)
+                case .failure(let error):
+                    let message = "Metal "+name+" creation failed · "+error.localizedDescription
+                    self.game.record(message)
+                    if self.game.change?.id == change && !self.game.paused { self.stop(message) }
+                }
+            }
+        }
+    }
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { previous = nil; pending = nil }
 
     private func uniforms(_ state: Save, _ camera: V3, _ world: World,_ t: Targets,
                           _ o: Options,_ dt: Float,_ reset: Bool) -> (Frame,ViewState) {
@@ -374,14 +403,15 @@ final class Renderer: NSObject, MTKViewDelegate {
             enc.dispatchThreads(grid,threadsPerThreadgroup:MTLSize(width:width,height:rows,depth:1))
             enc.endEncoding()
         }
-        if o.rt && o.caustics == 2, let pass = p.photons {
+        if o.rt && o.caustics == 2 {
+            let pass = try checked(p.photons,"Photon pipeline unavailable")
             let blit = try checked(cb.makeBlitCommandEncoder())
             blit.fill(buffer:p.map,range:0..<p.map.length,value:0)
             blit.endEncoding()
             try run(pass,[p.atlas],ray:true,photons:true)
         }
-        try run(o.rt ? (p.rt ?? p.raster) : p.raster,
-                [p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec,t.modulation],ray:o.rt)
+        let lighting = o.rt ? try checked(p.rt,"Ray pipeline unavailable") : p.raster
+        try run(lighting,[p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec,t.modulation],ray:o.rt)
         try run(p.resolve,[nil,t.depth,t.codes,nil,t.raw,t.gi,t.spec,t.history[1-i],t.guides[1-i],
                            t.history[i],t.guides[i],t.motion,t.local])
         // Resolve has already supplied camera motion for all pixels. Replace
@@ -419,10 +449,16 @@ final class Renderer: NSObject, MTKViewDelegate {
         gpu?.geometry.invalidateAcceleration()
         #endif
         if game.change != nil {
-            if let previousTargets { buffers = previousTargets }
+            if let previousTargets {
+                buffers = previousTargets
+                gpu?.geometry.outputHeadroom = previousTargets.outputBytes
+            }
             previousTargets = nil
             staging = nil
             game.rollbackOptions(reason)
+            #if targetEnvironment(simulator)
+            smoke.rolledBack(game,buffers?.size.outHeight)
+            #endif
             return
         }
         let now = CACurrentMediaTime()
@@ -453,7 +489,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 guard token == self.generation else { return }
                 if let reason {
                     if self.game.change == nil { self.buffers = nil }
-                    self.stop(reason)
+                    self.stop("GPU stage \(stage) · "+reason)
                     return
                 }
                 if stage == 3, let transaction, transaction == self.staging {
@@ -561,16 +597,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         if game.cameraMode == .photo {
             o.fov = game.photoFOV; o.exposure = game.photoExposure; o.autoExposure = false
         }
-        if o.rt && p.rt == nil { stop("Ray-tracing pipeline unavailable"); return }
-        if p.photons == nil { o.caustics = min(1,o.caustics) }
+        if o.rt && p.rt == nil { prepareRayKernel(p,photons:false); return }
+        if o.rt && o.caustics == 2 && p.photons == nil { prepareRayKernel(p,photons:true); return }
         o.hdr = o.hdr && game.features.edr
         let cap = plan.cap
         if now+0.001 < nextRender && lastCut == game.cut { return }
         // Carry display-link rounding error across non-divisor caps such as 90 on 120 Hz.
         nextRender = max(now-0.9/Double(maxHz),nextRender) + 1/Double(cap)
-        let interval = now-then
-        let dt = min(0.1,Float(interval))
-        then = now
         if o.dynamic && adaptive>0 && o.scaling != .off {
             let levels = Quality.allCases
             o.quality = levels[min(levels.count-1,(levels.firstIndex(of:o.quality) ?? 0)+adaptive)]
@@ -588,6 +621,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             if let replacement {
                 buffers = replacement
                 p.geometry.outputHeadroom = replacement.outputBytes
+                #if targetEnvironment(simulator)
+                if smoke.injectFailure && staging != nil { throw RenderFailure("Simulator test fault after replacing targets") }
+                #endif
                 game.record("Targets \(replacement.targetBytes>>20) MiB · color set \(replacement.outputBytes>>20) MiB · Metal working-set hint \(device.recommendedMaxWorkingSetSize>>20) MiB")
                 previous = nil
                 fxMS = 0; interpMS = 0
@@ -603,7 +639,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             if view.preferredFramesPerSecond != hz { view.preferredFramesPerSecond = hz }
             world.stream(o.distance)
             let uniformReset = lastCut != game.cut || previous == nil
-            lastCut = game.cut
             let scene = p.geometry
             let drain = o.rt && scene.fillingAcceleration
             let uploadKey = drain ? nil : world.ready.first?.0
@@ -642,8 +677,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 eye = stateForView.player.camera(world.read)
             }
             let oldPosition = previous.map { V3($0.eye.x,$0.eye.y,$0.eye.z) } ?? eye
-            let reset = uniformReset || (previous?.params.w ?? 0) != flag(o.path)
+            let interval = clock.interval(now,reset:uniformReset)
+            let reset = uniformReset || interval>0.25 || (previous?.params.w ?? 0) != flag(o.path)
                 || simd_distance(oldPosition,eye)>3
+            let dt = reset ? 1/Float(cap) : Float(interval)
             let (uniform,camera) = uniforms(stateForView,eye,world,t,o,dt,reset)
             let i = index%2
             try encode(p,t,cb,o,uniform,i,world.lights)
@@ -692,6 +729,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             metrics.record(uniformReset ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploadKey != nil)
             metrics.timing(5,cpuMS)
             if !uniformReset { metrics.heat(interval*1000,state == .serious) }
+            clock.submitted(now)
+            lastCut = game.cut
             previous = uniform; index += 1
             if stableSince == 0 { stableSince = now }
             if now-stableSince >= 10 && retry.failures > 0 { retry = RetryWindow() }
@@ -733,7 +772,6 @@ final class Renderer: NSObject, MTKViewDelegate {
                    t.mode == "Linear fallback" || (game.options.scaling != .off && dims.mode == .off) || (game.options.scaling == .temporal && !t.jittered) {
                     notices.append(label+" · GI \(o.giSPP) spp")
                 }
-                if o.caustics != game.options.caustics && o.transmission { notices.append("Photon pass unavailable") }
                 if !world.message.isEmpty { notices.append(world.message) }
                 game.stats = info; game.warning = notices.joined(separator:" · ")
                 if game.options.debug {
