@@ -215,11 +215,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             try run(pass,[p.atlas],ray:true,photons:true)
         }
         try run(o.rt ? (p.rt ?? p.raster) : p.raster,
-                [p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec],ray:o.rt)
+                [p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec,t.modulation],ray:o.rt)
         try run(p.resolve,[nil,t.depth,t.codes,nil,t.raw,t.gi,t.spec,t.history[1-i],t.guides[1-i],
-                           t.history[i],t.guides[i],t.motion])
-        let dest = t.size.mode != .off ? t.local : t.output[i%t.output.count]
-        try run(p.post,[t.history[i],t.guides[i],t.motion,dest])
+                           t.history[i],t.guides[i],t.motion,t.local])
+        // Resolve consumed raw lighting. Reuse that allocation for MetalFX input.
+        let dest = t.size.mode != .off ? t.raw : t.output[i%t.output.count]
+        try run(p.post,[t.history[i],t.guides[i],t.motion,dest,t.local,t.modulation])
         if !t.auxiliary.isEmpty { try run(p.guides,[p.atlas,t.depth,t.codes]+t.auxiliary) }
     }
     private func stop(_ reason: String) {
@@ -411,7 +412,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
                 let enc = try checked(fx.makeRenderCommandEncoder(descriptor:pass))
                 enc.setRenderPipelineState(p.display)
-                enc.setFragmentTexture(t.local,index:0)
+                enc.setFragmentTexture(t.raw,index:0)
                 enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
                 enc.endEncoding(); submit(fx,1)
             }

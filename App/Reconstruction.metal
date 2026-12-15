@@ -45,10 +45,14 @@ float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint 
     return sum.a>0 ? float4(sum.rgb/sum.a,1) : float4(0);
 }
 
+// A half-float cannot store every packed material exactly. Keep two small
+// integer components for exact surface/medium comparisons. z is E[luma²].
+static inline float luminanceGI(float3 c) { return dot(c,float3(0.2126,0.7152,0.0722)); }
+
 kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[texture(1)]],
                    Input codes [[texture(2)]],Input raw [[texture(4)]],Input gi [[texture(5)]],Input spec [[texture(6)]],
                    Input history [[texture(7)]],Input oldGuide [[texture(8)]],Output filtered [[texture(9)]],
-                   Output guide [[texture(10)]],Output motion [[texture(11)]],
+                   Output guide [[texture(10)]],Output motion [[texture(11)]],Output direct [[texture(12)]],
                    uint2 tid [[thread_position_in_grid]]) {
     float2 size=float2(raw.get_width(),raw.get_height());
     float2 uv=(float2(tid)+0.5)/size;
@@ -56,56 +60,120 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float z=depth.read(tid);
     float3 p=reconstruct(uv,z,f);
     float4 prev=f.lastClip*float4(p,1);
-    float2 last=project(prev);
+    float2 last=prev.w>0.001 ? project(prev) : uv;
     float2 velocity=(last-uv)*size+f.jitter.zw-f.jitter.xy;
     motion.write(float4(clamp(velocity,-8192.f,8192.f),0,0),tid);
     float dist=length(p-f.eye.xyz);
-    float3 n=code ? normalFor(code) : float3(0);
-    guide.write(float4(n,dist),tid);
+    float2 key=float2(code&255u,code>>8u);
+
+    // Direct, transmission, sky and glossy radiance stay on the current frame.
+    float3 reflected=gatherSparse(spec,codes,depth,tid,code,z,f.spec).rgb;
+    direct.write(float4(raw.read(tid).rgb+reflected,1),tid);
     float4 g=gatherSparse(gi,codes,depth,tid,code,z,f.gi);
-    float4 r=gatherSparse(spec,codes,depth,tid,code,z,f.spec);
-    float3 color=raw.read(tid).rgb+g.rgb+r.rgb;
-    float count=1;
-    if(f.params.z==0 && prev.w>0 && all(last>0) && all(last<1) && code<8192) {
-        uint2 q=uint2(last*size);
-        float4 old=oldGuide.read(q);
-        bool same=length(old.xyz-n)<0.05 && abs(old.w-length(p-f.previous.xyz))<max(0.07f,dist*0.015f);
-        if(same) {
-            float4 hist=history.read(q);
-            float limit=min(f.params.y,64.f/(1+length(velocity)*0.16));
-            count=min(hist.a+1,max(1.f,limit));
-            float3 bounded=clamp(hist.rgb,color*0.2-0.06,color*3+0.28);
-            color=mix(bounded,color,1/count);
+    float y=luminanceGI(g.rgb);
+    float moment=y*y;
+    if(f.gi.x>0 && code>0 && code<8192 && f.params.z==0 && prev.w>0.001 &&
+       all(last>0) && all(last<1) && !clearBlock((code>>3u)&31u)) {
+        float2 pixel=last*size-0.5;
+        int2 corner=int2(floor(pixel));
+        float2 fraction=fract(pixel);
+        float previousDistance=length(p-f.previous.xyz);
+        float tolerance=clamp(previousDistance*0.008f,0.045f,0.38f);
+        float4 old=0;
+        float second=0, total=0;
+        // Reject disocclusions per tap before interpolating history.
+        for(int j=0;j<4;j++) {
+            int2 offset=int2(j&1,j>>1);
+            int2 q=corner+offset;
+            if(any(q<0) || any(q>=int2(size))) continue;
+            float4 meta=oldGuide.read(uint2(q));
+            if(any(meta.xy!=key) || abs(meta.w-previousDistance)>tolerance) continue;
+            float4 h=history.read(uint2(q));
+            if(h.a<=0) continue;
+            float2 w=1-abs(fraction-float2(offset));
+            float weight=w.x*w.y;
+            total+=weight;
+            old+=h*weight;
+            second+=meta.z*weight;
+        }
+        if(total>0.05) {
+            old/=total;
+            second/=total;
+            if(g.a==0) {
+                g=old;
+                moment=second;
+            } else {
+                float avg=luminanceGI(old.rgb);
+                float sigma=sqrt(max(0.f,second-avg*avg));
+                float delta=abs(y-avg);
+                // Reduce confidence on lighting changes, never on camera speed alone.
+                float change=smoothstep(0.08f+3*sigma,0.35f+6*sigma,delta);
+                float confidence=min(1.f,total*2)*mix(1.f,0.4f,change);
+                float count=min(f.params.y,1+old.a*confidence);
+                g=float4(mix(old.rgb,g.rgb,1/count),count);
+                moment=mix(second,moment,1/count);
+            }
         }
     }
-    filtered.write(float4(color,count),tid);
+    filtered.write(g,tid);
+    guide.write(float4(key,moment,dist),tid);
 }
+
+static inline float3 smoothGI(Input history,Input guide,uint2 tid,int2 high,float4 base) {
+    float4 center=history.read(tid);
+    float l=luminanceGI(center.rgb);
+    float sigma=sqrt(max(0.f,base.z-l*l));
+    float noise=max(0.035f,sigma);
+    float strength=clamp(1.6f/sqrt(max(center.a,1.f))+sigma*0.3f,0.18f,1.f);
+    float3 sum=center.rgb;
+    float w=center.a>0 ? 1.f : 0.f;
+    for(int i=0;i<9;i++) {
+        if(i==4) continue;
+        int2 offset=int2(i%3-1,i/3-1);
+        uint2 q=uint2(clamp(int2(tid)+offset,int2(0),high));
+        float4 meta=guide.read(q);
+        if(any(meta.xy!=base.xy)) continue;
+        float4 h=history.read(q);
+        if(h.a<1) continue;
+        float dz=abs(meta.w-base.w)/max(0.07f,base.w*0.018f);
+        float dl=abs(luminanceGI(h.rgb)-l)/(noise*3+0.18f);
+        float weight=strength/(1+dz*dz+(center.a>1 ? dl*dl : 0.f));
+        sum+=weight*h.rgb;
+        w+=weight;
+    }
+    return sum/max(w,1e-5f);
+}
+
 kernel void postprocess(constant Frame &f [[buffer(0)]],Input filtered [[texture(0)]],
                         Input guide [[texture(1)]],Input motion [[texture(2)]],Output result [[texture(3)]],
+                        Input direct [[texture(4)]],Input modulation [[texture(5)]],
                         uint2 tid [[thread_position_in_grid]]) {
     int2 high=int2(result.get_width(),result.get_height())-1;
     float2 uv=(float2(tid)+0.5)/float2(high+1);
-    float4 center=filtered.read(tid);
     float4 base=guide.read(tid);
-    float3 c=center.rgb;
+    float3 c=direct.read(tid).rgb;
+    if(f.gi.x>0 && any(base.xy>0)) {
+        c+=modulation.read(tid).rgb*smoothGI(filtered,guide,tid,high,base);
+    }
     float w=1;
     float3 glow=0;
     float2 velocity=motion.read(tid).xy;
     float focus=guide.read(uint2(high/2)).a;
-    int radius=1+int(f.post.z*min(5.f,abs(base.a-focus)*0.23f));
-    for(int i=0;i<8;i++) {
+    float radius=f.post.z*min(5.f,abs(base.a-focus)*0.23f);
+    bool blur=radius>=1 || (f.post.y>0 && length(velocity)>1);
+    if(blur || f.post.x>0) for(int i=0;i<8;i++) {
         float a=float(i)*pi/4;
         float2 dir=float2(cos(a),sin(a));
-        uint2 q=uint2(clamp(int2(tid)+int2(round(dir*float(radius)+velocity*f.post.y*(i-4)*0.09)),int2(0),high));
-        float4 test=guide.read(q);
-        float weight=exp(-abs(test.a-base.a)/max(0.08f,base.a*0.035f)-length(test.xyz-base.xyz)*5);
-        weight=max(weight,0.32f*max(f.post.y,step(2.f,float(radius))));
-        weight*=max(0.16f,1/sqrt(center.w));
-        c+=filtered.read(q).rgb*weight;
-        w+=weight;
+        if(blur) {
+            uint2 q=uint2(clamp(int2(tid)+int2(round(dir*radius+velocity*f.post.y*(i-4)*0.09)),int2(0),high));
+            float3 sampleColor=direct.read(q).rgb;
+            if(f.gi.x>0) sampleColor+=filtered.read(q).rgb*modulation.read(q).rgb;
+            c+=sampleColor;
+            w+=1;
+        }
         if(f.post.x>0) {
             uint2 b=uint2(clamp(int2(tid)+int2(dir*(i%2==0 ? 4.f : 8.f)),int2(0),high));
-            glow+=max(float3(0),filtered.read(b).rgb-1.1);
+            glow+=max(float3(0),direct.read(b).rgb-1.1);
         }
     }
     c=(c/w+glow*(0.028*f.post.x))*f.grading.y;

@@ -121,7 +121,7 @@ private final class Denoise {
 
 final class Targets {
     let size: Dimensions
-    let depth, codes, shadow, raw, gi, spec, motion: MTLTexture
+    let depth, codes, shadow, raw, gi, spec, motion, modulation: MTLTexture
     let history, guides, output: [MTLTexture]
     let local: MTLTexture
     #if canImport(MetalFX)
@@ -164,6 +164,7 @@ final class Targets {
         depth = try make(.depth32Float); codes = try make(.r32Float)
         shadow = try targetTexture(device,.depth32Float,1536,1536)
         raw = try make(); gi = try make(); spec = try make()
+        modulation = try make()
         motion = try make(.rg16Float)
         history = try [make(),make()]; guides = try [make(),make()]
         local = try make()
@@ -200,15 +201,15 @@ final class Targets {
     func upscale(_ cmd: MTLCommandBuffer, _ state: ViewState, _ i: Int) {
         let target = output[i%output.count]
         if #available(iOS 26.0,*), let d = denoiser as? Denoise {
-            d.encode(cmd,state,depth,motion,local,target)
+            d.encode(cmd,state,depth,motion,raw,target)
         } else if let fx = temporal {
-            fx.colorTexture = local; fx.outputTexture = target; fx.depthTexture = depth; fx.motionTexture = motion
+            fx.colorTexture = raw; fx.outputTexture = target; fx.depthTexture = depth; fx.motionTexture = motion
             fx.motionVectorScaleX = 1; fx.motionVectorScaleY = 1
             fx.jitterOffsetX = state.jitter.x; fx.jitterOffsetY = state.jitter.y
             fx.isDepthReversed = false; fx.reset = state.reset; fx.preExposure = 1
             fx.encode(commandBuffer:cmd)
         } else if let fx = spatial {
-            fx.colorTexture = local; fx.outputTexture = target
+            fx.colorTexture = raw; fx.outputTexture = target
             fx.encode(commandBuffer:cmd)
         }
     }

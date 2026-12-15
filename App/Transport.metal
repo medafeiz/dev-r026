@@ -54,14 +54,16 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
 }
 
 float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
-                constant Frame &f,thread uint &seed) {
+                constant Frame &f,thread uint &seed,bool separateAlbedo) {
     float3 throughput=1, sum=0;
-    for(int bounce=0;bounce<int(f.gi.x);bounce++) {
+    // Two actual diffuse segments unless the path escapes or has zero energy.
+    for(int bounce=0;bounce<max(2,int(f.gi.x));bounce++) {
         float a=rnd(seed), b=rnd(seed);
         float3 wi=direction(s.n,sqrt(a),2*pi*b);
         // Cosine-weighted PDF cancels Lambert's cosine/pi term.
-        throughput*=diffuse(s)*(1-fresnel(f0(s),dot(wo,normalize(wi+wo))));
-        if(peak(throughput)<0.0001) break;
+        if(bounce>0 || !separateAlbedo) throughput*=diffuse(s);
+        throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
+        if(peak(throughput)<=0) break;
         if(bounce>=2) {
             float survival=clamp(peak(throughput),0.1f,0.95f);
             if(rnd(seed)>survival) break;
@@ -150,7 +152,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
             float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false);
-            if(f.gi.x>0) base+=indirect(s,-d,scene,atlas,shadow,f,seed);
+            if(f.gi.x>0) base+=indirect(s,-d,scene,atlas,shadow,f,seed,false);
             else base+=diffuse(s)*f.sky.w*0.2;
             if(f.limits.w==1 && m==10)
                 base*=1+0.28*sin(7*s.p.x+f.sky.z)*cos(10*s.p.z-f.sky.z);
@@ -181,7 +183,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
                      texture2d_array<float> tex [[texture(0)]], depth2d<float> depth [[texture(1)]],
                      texture2d<float,access::read> codes [[texture(2)]],depth2d<float> shadow [[texture(3)]],
                      texture2d<float,access::write> raw [[texture(4)]],texture2d<float,access::write> gi [[texture(5)]],
-                     texture2d<float,access::write> spec [[texture(6)]],sampler smp [[sampler(0)]],
+                     texture2d<float,access::write> spec [[texture(6)]],
+                     texture2d<float,access::write> modulation [[texture(7)]],sampler smp [[sampler(0)]],
                      uint2 tid [[thread_position_in_grid]]) {
     float2 uv=(float2(tid)+0.5)/float2(raw.get_width(),raw.get_height());
     float3 p=reconstruct(uv,depth.read(tid),f);
@@ -190,6 +193,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     Hit h={p,code,length(p-f.eye.xyz)};
     if(f.params.w>0 && code<8192) h=trace(scene,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
+    float3 albedo=0;
     float3 c=skyLight(d,f,true);
     if(h.code) {
         Atlas atlas={tex,smp};
@@ -197,8 +201,9 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         Surface s=material(h,-d,atlas,f);
         c=lighting(s,-d,scene,atlas,shadow,f,seed,true);
         int ng=budget(f.gi,tid,f), nr=budget(f.spec,tid,f);
-        if(ng>0) {
-            for(int i=0;i<ng;i++) g.rgb+=indirect(s,-d,scene,atlas,shadow,f,seed);
+        albedo=diffuse(s)*exp(-absorption(uint(f.medium.z))*h.t);
+        if(ng>0 && peak(albedo)>0) {
+            for(int i=0;i<ng;i++) g.rgb+=indirect(s,-d,scene,atlas,shadow,f,seed,true);
             g=float4(g.rgb/float(ng),1);
         }
         if(nr>0) {
@@ -223,4 +228,5 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     raw.write(float4(clamp(c,0.f,64.f),1),tid);
     gi.write(clamp(g,0.f,64.f),tid);
     spec.write(clamp(r,0.f,64.f),tid);
+    modulation.write(float4(albedo,1),tid);
 }
