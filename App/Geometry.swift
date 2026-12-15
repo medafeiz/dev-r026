@@ -199,8 +199,13 @@ func makeAtlas(_ device: MTLDevice, _ pack: Pack, _ queue: MTLCommandQueue,_ pla
                 let u = x*16/size, v = y*16/size
                 let noise = ((u*17+v*127+key*43) ^ (u*v*13+v*v*5))%29-14
                 let vein = b == .bark && u%4==1 || b == .tile && (u==0 || v==0)
-                let delta = (b.medium || b == .mirror) ? 0 : noise - (vein ? 30 : 0)
-                let paint = b == .flower && v>7 ? Block.grass.base : base
+                let delta = (b.medium || b == .mirror || b.shaped) ? 0 : noise - (vein ? 30 : 0)
+                var paint = b == .flower && v>7 ? Block.grass.base : base
+                if b == .sensor {
+                    let r = max(abs(2*u-15),abs(2*v-15))
+                    if r == 11 { paint = Block.copper.base }
+                    if r <= 7 { paint = r == 7 ? Block.cyanGlass.base : Block.obsidian.base }
+                }
                 let color: [UInt8] = [paint.x,paint.y,paint.z].map { UInt8(clamping:Int($0*255)+delta) }
                 let alpha: UInt8 = b == .water ? 9 : b.medium ? 6 : b.coverage(u,v)
                 let mer: [UInt8] = [b.metal ? 255 : 0,b.emits ? (b.plant ? 50 : 255) : 0,b.roughness,255]

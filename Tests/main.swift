@@ -12,6 +12,23 @@ precondition(layers.mesh().contains {
     (Int($0.w)>>3)&255 == Int(Block.crystal.rawValue) && Int($0.w)>>11 == Int(Block.iceGlass.rawValue)
 })
 print("PASS legacy IDs and extended optical material interface packing")
+precondition(Block.swivelMirror.rawValue == 65 && Block.sensor.rawValue == 71)
+for block in Block.allCases where block.shaped {
+    let point = Cell(4,1,4)
+    let geometry = OpticalShape(block,at:point,degrees:37)
+    var fixture = Chunk(.zero)
+    fixture[point] = block
+    let faces = fixture.mesh(angles:[point:37])
+    precondition(!faces.isEmpty && faces.count == geometry.facets.count*3)
+    for v in faces {
+        precondition(cell(V3(v.x,v.y,v.z)) == point && (Int(v.w)>>3)&255 == Int(block.rawValue))
+        precondition(Int(v.w)&524288 != 0 && v.w < 16777216)
+    }
+    for facet in geometry.facets {
+        precondition(abs(simd_length(facet.n)-1)<0.0001)
+    }
+}
+print("PASS rotated optical geometry, unit normals and Float material packing")
 
 var metrics = FrameMetrics()
 for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }
@@ -299,6 +316,16 @@ live.meshUploaded(.zero)
 live.refreshLights()
 precondition(live.lights.isEmpty && live.save.lamps?[fixturePos] == nil)
 print("PASS adjustable spotlight direction, color, packing, save and removal")
+let bench = Cell(9,59,10)
+live.change(bench,.swivelMirror)
+live.rotate(bench,45)
+live.rotate(bench,.nan)
+try archive.write(live.save)
+precondition(archive.load(live.save.id)?.angles?[bench] == 45)
+live.change(bench,.air)
+live.meshUploaded(.zero)
+precondition(live.save.angles?[bench] == nil)
+print("PASS mirror rotation save, invalid angle rejection and edit cleanup")
 live.change(Cell(0,57,4),.lamp)
 live.meshUploaded(.zero)
 precondition(live.invalidation == V4(0.5,57.5,4.5,5))

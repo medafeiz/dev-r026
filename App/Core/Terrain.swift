@@ -21,6 +21,8 @@ enum Block: UInt8, CaseIterable, Codable {
     case skyLamp, blueLamp, purpleLamp, pinkLamp, rgbLamp, spotLamp, beamLamp
     case moonFern, glowcap, seaSpark, coalOre, ironOre
     case planks, furnace, chest, tilledSoil, seedling, wheat, bed
+    case swivelMirror, redFilter, prism, convexLens, concaveLens, fibre, sensor
+    var shaped: Bool { (65...70).contains(rawValue) }
     var name: String {
         if self == .lamp { return "Warm lamp" }
         if self == .rgbLamp { return "RGB lamp" }
@@ -31,10 +33,10 @@ enum Block: UInt8, CaseIterable, Codable {
     }
     var emits: Bool { self == .lamp || (39...55).contains(rawValue) }
     var adjustable: Bool { self == .rgbLamp || self == .spotLamp || self == .beamLamp }
-    var metal: Bool { self == .copper || self == .mirror || self == .polishedSteel || self == .brushedSteel }
+    var metal: Bool { self == .copper || self == .mirror || self == .swivelMirror || self == .polishedSteel || self == .brushedSteel }
     var roughness: UInt8 {
         switch self {
-        case .mirror: return 12
+        case .mirror, .swivelMirror: return 12
         case .copper: return 73
         case .polishedSteel: return 24
         case .brushedSteel: return 127
@@ -45,14 +47,14 @@ enum Block: UInt8, CaseIterable, Codable {
         }
     }
     var group: String {
-        if emits || medium || metal || self == .chalk { return "Workshop" }
+        if emits || medium || metal || self == .chalk || self == .sensor { return "Workshop" }
         switch self {
         case .bark, .leaves, .grass, .flower, .seedling, .wheat: return "Plants"
         case .glass, .amber, .copper, .mirror, .lamp, .tile, .planks, .furnace, .chest, .bed: return "Workshop"
         default: return "Terrain"
         }
     }
-    var medium: Bool { self == .water || self == .glass || self == .amber || (20...35).contains(rawValue) }
+    var medium: Bool { self == .water || self == .glass || self == .amber || (20...35).contains(rawValue) || (66...70).contains(rawValue) }
     var plant: Bool { self == .grass || self == .flower || (53...55).contains(rawValue) || self == .seedling || self == .wheat }
     var cutout: Bool { plant || self == .leaves }
     func coverage(_ u: Int,_ v: Int) -> UInt8 {
@@ -88,7 +90,8 @@ enum Block: UInt8, CaseIterable, Codable {
          0xfffef9,0xff3825,0xff801f,0xffdf49,0xb1ff45,0x33fd65,0x36fcfc,
          0x77bfff,0x406bff,0xba55ff,0xff54bb,0xffffff,0xffffff,0xffffff,
          0x5bffc0,0xb586ff,0x59ecff,0x34313b,0xb58e76,
-         0xc38d51,0x555567,0xad6536,0x643820,0x68bd44,0xf4ce56,0xb93f41][Int(rawValue)]
+         0xc38d51,0x555567,0xad6536,0x643820,0x68bd44,0xf4ce56,0xb93f41,
+         0xf5f8fc,0xff4337,0xe4f1ff,0xa8e7ff,0xc4f7ff,0x82fff7,0x365061][Int(rawValue)]
     }
     var base: V3 {
         let c = rgb
@@ -307,7 +310,7 @@ struct Chunk {
     // Each surface stores its material, face direction and the adjacent medium.
     // Merge identical runs across consecutive rows, never across a material,
     // medium, face or level boundary. World-space UVs repeat on large quads.
-    func mesh() -> [V4] {
+    func mesh(angles: [Cell:Float] = [:]) -> [V4] {
         var vertices: [V4] = []
         vertices.reserveCapacity(4096)
         for face in 0..<6 {
@@ -324,7 +327,17 @@ struct Chunk {
                     var p = origin
                     p[axis] += layer; p[v] += row
                     while p[u] < origin[u]+16 {
-                        let b = self[p], other = self[p &+ normal]
+                        let b = self[p]
+                        if b.shaped {
+                            if face == 0 {
+                                let shape = OpticalShape(b,at:p,degrees:angles[p] ?? 0)
+                                shape.append(to:&vertices,material:b)
+                            }
+                            p[u] += 1
+                            continue
+                        }
+                        let adjacent = self[p &+ normal]
+                        let other: Block = adjacent.shaped ? .air : adjacent
                         if b == .water && !water.isEmpty {
                             let height = Float(water[p] ?? 8)/8
                             let bottom = other == .water ? Float(water[p &+ normal] ?? 8)/8 : 0

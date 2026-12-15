@@ -126,9 +126,11 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
     return sum;
 }
 
-float3 crossInterface(Surface s,float3 d,thread uint &m,thread float3 &weight) {
+float3 crossInterface(Surface s,float3 d,thread uint &m,thread float3 &weight,float dispersion) {
     uint next=dot(d,s.axis)<0 ? s.id : s.outside;
     float a=ior(m), b=ior(next);
+    if(m==67) a+=dispersion;
+    if(next==67) b+=dispersion;
     float3 t=refract(d,s.n,a/b);
     if(dot(t,t)<0.001) return reflect(d,s.n);
     float r=(a-b)/(a+b);
@@ -165,16 +167,16 @@ kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
                 atomic_fetch_add_explicit(map+k,uint(256*peak(weight)),memory_order_relaxed);
             return;
         }
-        d=crossInterface(s,d,m,weight); p=h.p;
+        d=crossInterface(s,d,m,weight,0.f); p=h.p;
     }
 }
 float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
-               device atomic_uint *map,constant Frame &f,thread uint &seed) {
+               device atomic_uint *map,constant Frame &f,thread uint &seed,float dispersion) {
     uint m=uint(f.medium.z);
     float3 weight=1, sum=0;
     for(int i=0;i<int(f.limits.z);i++) {
         uint previousMedium=m;
-        d=crossInterface(s,d,m,weight);
+        d=crossInterface(s,d,m,weight,dispersion);
         if(s.id==34 && m!=previousMedium) {
             // Frosted dielectric. Scatter around the transmitted ray using
             // the material roughness, keeping samples on the transmitted side.
@@ -267,8 +269,15 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         }
         if(clearBlock(s.id)) {
             if(f.limits.z>0) {
-                int paths=s.id==34 ? 4 : 1;
-                for(int j=0;j<paths;j++) c+=through(s,d,scene,atlas,shadow,map,f,seed)/float(paths);
+                if(s.id==67) {
+                    for(int channel=0;channel<3;channel++) {
+                        float delta=(channel-1)*0.024f;
+                        c[channel]+=through(s,d,scene,atlas,shadow,map,f,seed,delta)[channel];
+                    }
+                } else {
+                    int paths=s.id==34 ? 4 : 1;
+                    for(int j=0;j<paths;j++) c+=through(s,d,scene,atlas,shadow,map,f,seed,0.f)/float(paths);
+                }
             }
             else c+=s.color*0.24;
         }

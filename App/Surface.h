@@ -54,6 +54,13 @@ static inline float3 reconstruct(float2 uv, float z, constant Frame &f) {
 static inline float3 normalFor(uint code) {
     if((code&524288u)!=0) {
         uint bits=((code>>11u)&255u)|((code>>20u)<<8u);
+        uint id=(code>>3u)&255u;
+        if(id>=65 && id<=70) {
+            bits|=(code&7u)<<12u;
+            float az=float(bits&255u)*(pi/128.f);
+            float el=(float(bits>>8u)-63.f)*(pi/126.f);
+            return float3(cos(az)*cos(el),sin(el),sin(az)*cos(el));
+        }
         float a=float(bits&63u)*(pi/32)-pi;
         float e=(float(bits>>6u)/63.f-0.5f)*pi;
         return float3(cos(a)*cos(e),sin(e),sin(a)*cos(e));
@@ -63,7 +70,7 @@ static inline float3 normalFor(uint code) {
     return n;
 }
 // Face (3 bits), material (8), outside medium (8), dynamic flag (19), biome (20...21).
-static inline bool clearBlock(uint m) { return (m>=10 && m<=12) || (m>=20 && m<=35); }
+static inline bool clearBlock(uint m) { return (m>=10 && m<=12) || (m>=20 && m<=35) || (m>=66 && m<=70); }
 static inline float2 surfaceUV(float3 p,float3 axis) {
     return float2(abs(axis.x)>0 ? p.z : p.x,abs(axis.y)>0 ? p.z : -p.y);
 }
@@ -76,7 +83,7 @@ static inline bool covered(uint code,float3 p,texture2d_array<float> tex,constan
 static inline float3 decodeSRGB(float3 c) {
     return select(c/12.92f,powr((c+0.055f)/1.055f,float3(2.4f)),c>0.04045f);
 }
-static inline float ior(uint m) { return m==10 ? 1.333 : m==12 ? 1.62 : m==35 ? 1.74 : clearBlock(m) ? 1.51 : 1; }
+static inline float ior(uint m) { return m==10 ? 1.333 : m==12 ? 1.62 : m==35 ? 1.74 : m==67 ? 1.6 : m==70 ? 1.47 : clearBlock(m) ? 1.51 : 1; }
 // Per-block extinction in linear RGB for the 16 tinted media. All channels
 // remain nonnegative so longer paths can only lose transmitted energy.
 constant float3 glassLoss[16] = {
@@ -86,6 +93,8 @@ constant float3 glassLoss[16] = {
     {0.91,0.87,0.78},{0.14,0.05,0.02},{0.09,0.08,0.06},{0.64,0.11,0.08}
 };
 static inline float3 absorption(uint m) {
+    if(m==66) return float3(0.18,19,24);
+    if(m>=67 && m<=70) return float3(0.04,0.018,0.012);
     if(m>=20 && m<=35) return glassLoss[m-20];
     return m==10 ? float3(0.14,0.046,0.021) : m==12 ? float3(0.04,0.45,1.42) :
            m==11 ? float3(0.055,0.018,0.012) : float3(0);
@@ -96,7 +105,8 @@ static inline float3 haze(float3 color,uint m,float d) {
 }
 static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f) {
     uint id=(h.code>>3u)&255u;
-    uint slice=atlas.faces[id*6+(h.code&7u)];
+    bool shaped=id>=65 && id<=70;
+    uint slice=atlas.faces[id*6+(shaped ? 4u : h.code&7u)];
     float3 axis=normalFor(h.code);
     float3 n=dot(axis,outgoing)>0 ? axis : -axis;
     float3 u=abs(axis.x)>0 ? float3(0,0,1) : float3(1,0,0);
@@ -125,7 +135,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
         float chroma=peak(base.rgb)-min(base.r,min(base.g,base.b));
         base.rgb*=mix(foliage,float3(1),smoothstep(0.025f,0.11f,chroma));
     }
-    if (f.eye.w>0) {
+    if (f.eye.w>0 && !shaped) {
         float2 xy=atlas.tex.sample(atlas.smp,uv,slice+2,gradient2d(gradX,gradY)).rg*2-1;
         n=normalize(n+u*xy.x-v*xy.y);
     }
@@ -145,7 +155,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
             }
         }
     }
-    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,glow,opacity,id,(h.code>>11u)&255u};
+    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,glow,opacity,id,shaped ? 0u : (h.code>>11u)&255u};
 }
 static inline float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
 static inline float3 f0(Surface s) {

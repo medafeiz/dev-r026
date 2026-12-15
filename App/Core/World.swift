@@ -15,6 +15,7 @@ struct Save: Codable {
     // Flowing cells store depth in eighths. A falling column has depth 8.
     var water: [Cell:UInt8]?
     var lamps: [Cell:LampSettings]?
+    var angles: [Cell:Float]?
     var climate: Climate?
     var survival: Survival?
     var fauna: Fauna?
@@ -39,6 +40,11 @@ struct Save: Codable {
         if let lamps {
             guard lamps.count <= edits.count,
                   lamps.allSatisfy({ edits[$0.key]?.adjustable == true && $0.value.valid }) else { return false }
+        }
+        if let angles {
+            guard angles.count <= edits.count, angles.allSatisfy({
+                edits[$0.key]?.shaped == true && (-180...180).contains($0.value)
+            }) else { return false }
         }
         return (1...Self.currentVersion).contains(version) && name.count <= 48 && terrain.valid
             && player.slots.count == 9 && (0..<9).contains(player.slot)
@@ -155,6 +161,17 @@ final class World {
     private var lightCells = [Tile:Set<Cell>]()
     private var lightOrigin: Cell?
     private(set) var lights: [SceneEmitter] = []
+    func rotate(_ p: Cell,_ degrees: Float) {
+        guard read(p).shaped, (-180...180).contains(degrees) else { return }
+        if save.angles == nil { save.angles = [:] }
+        save.angles?[p] = degrees
+        let key = tile(p)
+        revision[key,default:0] &+= 1
+        let old = changedRegions[key] ?? (p,p)
+        changedRegions[key] = (simd_min(old.0,p),simd_max(old.1,p))
+        dirty.insert(key)
+        ready.removeAll { $0.0 == key }
+    }
     func tune(_ p: Cell,_ settings: LampSettings) {
         guard read(p).adjustable, settings.valid else { return }
         if save.lamps == nil { save.lamps = [:] }
@@ -253,10 +270,11 @@ final class World {
                 for (p,b) in edits where b == .water { depths[p] = water[p] }
             }
             let levels = depths
+            let angles = save.angles ?? [:]
             busy.insert(key)
             workers.addOperation { [weak self] in
                 let c = existing ?? terrain.generate(key,edits:snapshot,water:levels)
-                let mesh = c.mesh()
+                let mesh = c.mesh(angles:angles)
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.busy.remove(key)
@@ -272,7 +290,7 @@ final class World {
         guard Save.validCell(p), chunks[tile(p)] != nil else { return }
         guard save.edits.count < 200_000 || save.edits[p] != nil else { message = "World edit limit reached"; return }
         let wasWater = read(p) == .water
-        if read(p) != block { save.lamps?[p] = nil }
+        if read(p) != block { save.lamps?[p] = nil; save.angles?[p] = nil }
         let level = block == .water ? depth : nil
         if let level {
             if save.water == nil { save.water = [:] }
