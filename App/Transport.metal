@@ -89,12 +89,13 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
 
 struct DiffusePath { float3 first; float3 total; };
 DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
-                         constant Frame &f,thread uint &seed,bool separateAlbedo) {
+                         constant Frame &f,thread uint &seed,bool separateAlbedo,float2 initial) {
     float3 throughput=1, sum=0, first=0;
     // Two actual diffuse segments unless the path escapes or has zero energy.
     for(int bounce=0;bounce<max(2,int(f.gi.x));bounce++) {
-        float a=rnd(seed), b=rnd(seed);
-        float3 wi=direction(s.n,sqrt(a),2*pi*b);
+        float2 pair=initial;
+        if(bounce>0 || !separateAlbedo) { pair.x=rnd(seed); pair.y=rnd(seed); }
+        float3 wi=direction(s.n,sqrt(pair.x),2*pi*pair.y);
         // Cosine-weighted PDF cancels Lambert's cosine/pi term.
         if(bounce>0 || !separateAlbedo) throughput*=diffuse(s);
         throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
@@ -126,11 +127,6 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
     return {first*f.limits.x,sum*f.limits.x};
 }
 
-float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
-                constant Frame &f,thread uint &seed,bool separateAlbedo) {
-    return diffuseTrace(s,wo,scene,atlas,shadow,f,seed,separateAlbedo).total;
-}
-
 // Engineering-only T04 dispatch. Split the same production path at its
 // first diffuse vertex. There is no one-bounce rendering option.
 kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
@@ -149,7 +145,7 @@ kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(
     }
     Surface s=material(hit,-d,atlas,f);
     float3 direct=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
-    DiffusePath path=diffuseTrace(s,-d,scene,atlas,shadow,f,seed,false);
+    DiffusePath path=diffuseTrace(s,-d,scene,atlas,shadow,f,seed,false,float2(0));
     float3 luma=float3(0.2126,0.7152,0.0722);
     out[i]=float4(dot(direct,luma),dot(path.first,luma),dot(path.total-path.first,luma),dot(path.total,luma));
 }
@@ -242,7 +238,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
             float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false,false);
-            if(f.gi.x>0) base+=indirect(s,-d,scene,atlas,shadow,f,seed,false);
+            if(f.gi.x>0) base+=diffuseTrace(s,-d,scene,atlas,shadow,f,seed,false,float2(0)).total;
             else base+=diffuse(s)*f.sky.w*0.2;
             if(f.limits.w==1 && m==10)
                 base*=1+0.28*sin(7*s.p.x+f.sky.z)*cos(10*s.p.z-f.sky.z);
@@ -293,7 +289,11 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         float3 cameraWeight=exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
         if(ng>0 && peak(albedo)>0) {
-            for(int i=0;i<ng;i++) g.rgb+=indirect(s,-d,scene,atlas,shadow,f,seed,true);
+            uint start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
+            for(int i=0;i<ng;i++) {
+                float2 pair=diffusePair(tid.x+tid.y*7589u,start+uint(i));
+                g.rgb+=diffuseTrace(s,-d,scene,atlas,shadow,f,seed,true,pair).total;
+            }
             g=float4(g.rgb/float(ng),1);
         }
         // Total internal reflection is already followed at full energy by through().

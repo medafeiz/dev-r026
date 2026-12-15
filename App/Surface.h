@@ -67,10 +67,38 @@ static inline float coneFactor(Emitter e,float3 direction) {
 }
 constant float pi = 3.14159265f;
 static inline float peak(float3 c) { return max(c.r,max(c.g,c.b)); }
-static inline float rnd(thread uint &s) {
+static inline uint nextBits(thread uint &s) {
     s = 1664525u*s+1013904223u;
     uint x = ((s >> ((s >> 28u)+4u)) ^ s)*277803737u;
-    return float((x >> 22u)^x)*2.3283064e-10f;
+    return (x >> 22u)^x;
+}
+static inline float rnd(thread uint &s) {
+    return float(nextBits(s))*2.3283064e-10f;
+}
+// Base-two digital net. Apply the binary Pascal transform for the
+// second coordinate, then reverse the two 16-bit fields in parallel.
+static inline float2 diffusePair(uint pixel,uint index) {
+    uint n=index&65535u, m=n;
+    m^=(m&0xaaaau)>>1;
+    m^=(m&0xccccu)>>2;
+    m^=(m&0xf0f0u)>>4;
+    m^=m>>8;
+    uint r=n|(m<<16);
+    r=((r&0x55555555u)<<1)|((r>>1)&0x55555555u);
+    r=((r&0x33333333u)<<2)|((r>>2)&0x33333333u);
+    r=((r&0x0f0f0f0fu)<<4)|((r>>4)&0x0f0f0f0fu);
+    r=((r&0x00ff00ffu)<<8)|((r>>8)&0x00ff00ffu);
+    uint key=pixel^0x9e3779b9u;
+    r^=nextBits(key);
+    return (float2(r&65535u,r>>16)+0.5f)/65536.f;
+}
+static inline uint diffuseSequence(float4 config,uint2 tid,uint frame) {
+    // Scheduled sparse sites advance once per visit. Extra silhouette
+    // samples draw from another part of the sequence on intervening frames.
+    if(sampleBudget(config,tid,frame)==0) return frame+32768u;
+    if(config.y<0.5f) return frame>>2;
+    if(config.y<1.f) return frame>>1;
+    return frame*uint(config.y);
 }
 static inline float3 direction(float3 n,float cosine,float angle) {
     float3 a = normalize(cross(abs(n.y)<0.99f ? float3(0,1,0) : float3(1,0,0),n));

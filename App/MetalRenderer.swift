@@ -205,6 +205,7 @@ private final class Pipelines {
                     throw RenderFailure("Sparse sampling or surface rejection mismatch")
                 }
                 let ggx = counts[x+32]
+                guard ggx.w==65535 else { throw RenderFailure("Sparse diffuse coverage failed") }
                 guard ggx.x==64,ggx.y==64,(3066...3071).contains(Int(ggx.z)) else {
                     throw RenderFailure("Visible GGX energy or normal check failed")
                 }
@@ -281,6 +282,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     if CommandLine.arguments.contains("--observatory") {
                         self.game.record("T11 Metal sample budgets passed · center 4 · edge 2 · minimum 1 · disabled 0")
                         self.game.record("T04 Metal sample positions and depth rejection passed")
+                        self.game.record("T04 Metal diffuse quarter-rate sequence covered all 16 cells")
                         self.game.record("T06 Metal GGX visibility and integrated energy passed")
                         self.game.record("T12 Metal wind passed · rooted plants, moving tips, static stone and distant cutoff")
                     }

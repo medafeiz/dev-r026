@@ -133,7 +133,16 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
         float3 m=visibleGGX(n,n,1.f,u,v);
         energy+=smith(max(0.f,reflect(-n,m).y),1.f);
     }
-    counts[32+tid]=uint4(visible,valid,uint(energy*10000.f/64.f),0);
+    uint cells=0;
+    for(uint j=0;j<64;j++) {
+        float4 config=float4(2,0.25,1,0);
+        uint2 pixel=uint2(tid&3u,tid>>2);
+        if(sampleBudget(config,pixel,j)==0) continue;
+        uint start=diffuseSequence(config,pixel,j);
+        uint2 bin=uint2(diffusePair(tid,start)*4);
+        cells|=1u<<(bin.x+4*bin.y);
+    }
+    counts[32+tid]=uint4(visible,valid,uint(energy*10000.f/64.f),cells);
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),
