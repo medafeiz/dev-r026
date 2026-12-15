@@ -111,6 +111,18 @@ let a = config.generate(key,edits:[:])
 let b = config.generate(key,edits:[:])
 let mesh = a.mesh()
 precondition(!mesh.isEmpty && mesh == b.mesh() && mesh.count % 6 == 0)
+func verifyQuads(_ v: [V4]) -> Float {
+    var area: Float = 0
+    for i in stride(from:0,to:v.count,by:6) {
+        let q = v[i], r = v[i+1], s = v[i+2], t = v[i+5]
+        precondition(q == v[i+3] && s == v[i+4])
+        precondition(s-q == (r-q)+(t-q))
+        precondition(simd_dot(r-q,t-q)==0 && simd_length(r-q)>0 && simd_length(t-q)>0)
+        area += simd_length(r-q)*simd_length(t-q)
+    }
+    return area
+}
+precondition(verifyQuads(mesh)>0)
 let adjacent = config.generate(.zero,edits:[:])
 for z: Int32 in 0...15 {
     for y: Int32 in 0...255 {
@@ -122,6 +134,7 @@ precondition(tile(Cell(-1,0,-17)) == Tile(-1,-2))
 config.kind = .flat
 let flat = config.generate(.zero,edits:[:])
 precondition(flat.mesh().count == 6)
+precondition(verifyQuads(flat.mesh())==256)
 var box = Chunk(.zero)
 for x: Int32 in 1...4 {
     for z: Int32 in 1...5 {
@@ -129,8 +142,14 @@ for x: Int32 in 1...4 {
     }
 }
 precondition(box.mesh().count == 36)
+precondition(verifyQuads(box.mesh())==94)
+for v in box.mesh() {
+    precondition((1...5).contains(v.x) && (8...11).contains(v.y) && (1...6).contains(v.z))
+}
 box[Cell(2,10,2)] = .turf
 precondition(box.mesh().count > 36)
+precondition(verifyQuads(box.mesh())==94)
+print("PASS shared quad diagonals, perpendicular edges, bounds and surface area")
 print("PASS two-axis meshing: flat 6 vertices, rectangular solid 36, material boundary preserved")
 for plant in [Block.flower,.grass,.leaves] {
     var cut = Chunk(.zero)

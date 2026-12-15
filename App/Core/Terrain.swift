@@ -389,9 +389,10 @@ struct Chunk {
                         let column = Int(start-origin[u]), last = spans[column]
                         if last >= 0 && vertices[last].w == code &&
                             vertices[last+2][v] == a[v] && vertices[last+2][u] == Float(p[u]) {
+                            // q r s, q s t. Move both copies of s and the outer t.
                             vertices[last+2][v] += 1
-                            vertices[last+3][v] += 1
                             vertices[last+4][v] += 1
+                            vertices[last+5][v] += 1
                             continue
                         }
                         spans[column] = vertices.count
