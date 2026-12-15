@@ -77,6 +77,25 @@ private final class Pipelines {
         depth = try checked(device.makeDepthStencilState(descriptor:z))
         sampled = o
         sampler = try Self.makeSampler(device,o)
+        #if targetEnvironment(simulator)
+        if CommandLine.arguments.contains("--observatory") {
+            let test = try kernel("verifySampling")
+            let output = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
+            let command = try checked(queue.makeCommandBuffer())
+            let encoder = try checked(command.makeComputeCommandEncoder())
+            encoder.setComputePipelineState(test)
+            encoder.setBuffer(output,offset:0,index:0)
+            let extent = MTLSize(width:16,height:1,depth:1)
+            encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
+            encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
+            guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
+            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:16)
+            for x in 0..<16 {
+                let expected = SIMD4<UInt32>(4,x==0 || x==15 ? 2 : 4,1,0)
+                guard counts[x] == expected else { throw RenderFailure("Unexpected peripheral sample rate") }
+            }
+        }
+        #endif
     }
     func updateSampler(_ options: Options) throws {
         guard sampled.linear != options.linear || sampled.aniso != options.aniso || sampled.mip != options.mip else { return }
@@ -154,7 +173,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.preparing = false
-                do { self.gpu = try result.get() }
+                do {
+                    self.gpu = try result.get()
+                    #if targetEnvironment(simulator)
+                    if CommandLine.arguments.contains("--observatory") {
+                        self.game.record("T11 Metal sample budgets passed · center 4 · edge 2 · minimum 1 · disabled 0")
+                    }
+                    #endif
+                }
                 catch { self.stop(error.localizedDescription) }
             }
         }
@@ -202,7 +228,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
             jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation,
-            lamp:V4(Float(world.lights.count),flag(exposed),0,0),
+            lamp:V4(Float(world.lights.count),flag(exposed),flag(o.usesPeripheralGI),0),
             solar:V4(bodies.solar,bodies.solarCover),moon:V4(bodies.moon,bodies.lunarCover),
             weather:V4(climate.coverage,climate.rain,climate.wetness,climate.flash),
             atmosphere:V4(haze,climate.visibleDiameter*Float.pi/360,bodies.day,state.time))
@@ -551,6 +577,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let info = "\(r) rendered · \(presentation)\n\(ms)\n\(label)\n" +
                     "\(world.chunks.count) loaded · \(scene.proxyCount) proxy tiles · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
                     "Simulation \(o.detail.simulation) · detail \(o.distance) · ray \(o.rt ? o.detail.ray : 0) · horizon \(o.detail.horizon)\n" +
+                    "Fixed GI shading requested \(game.options.peripheralGI == true) · active \(o.usesPeripheralGI)\n" +
                     "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
                     "Active \(o.distance) chunks · GI \(o.gi ? o.bounces : 0)b \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)\n" +
                     "FG requested \(game.options.interpolate) · active \(t.generated != nil) · render cap \(cap)"

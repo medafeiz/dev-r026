@@ -27,6 +27,8 @@ struct Options: Codable, Equatable {
     var fps = 30, distance = 4, automatic = true, debug = false
     // Missing keys migrate old saves and named presets without changing their full-detail radius.
     var simulationChunks: Int?, rayChunks: Int?, horizonChunks: Int?
+    var peripheralGI: Bool?
+    var usesPeripheralGI: Bool { rt && gi && peripheralGI == true && giSPP>0.25 }
     var detail: DetailRanges { DetailRanges(self) }
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0
     var bloom = true, motion = false, focus = false, vignette = true, grain = false, hdr = false

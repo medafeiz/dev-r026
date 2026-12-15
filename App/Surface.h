@@ -16,6 +16,19 @@ struct Frame {
 // post = bloom, shutter, focus, vignette
 // grading = grain, exposure, curve, EDR headroom
 // jitter = current and previous subpixel offsets
+// lamp = emitter count, exposed to rain, fixed peripheral GI enabled, reserved
+static inline float peripheralRate(float2 uv,float rate,bool enabled) {
+    float2 v=uv*2-1;
+    return enabled && dot(v,v)>0.72f ? max(0.25f,rate*0.5f) : rate;
+}
+static inline int sampleBudget(float4 config,uint2 tid,uint frame) {
+    if(config.x==0) return 0;
+    uint div=uint(config.z);
+    if(any(tid%div!=uint2(div/2))) return 0;
+    uint period=uint(max(1.f,1/config.y));
+    if(((tid.x/div+3*(tid.y/div)+frame)%period)!=0) return 0;
+    return int(max(1.f,config.y));
+}
 struct Hit { float3 p; uint code; float t; };
 struct Surface {
     float3 p, n, axis, color;

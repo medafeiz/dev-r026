@@ -42,5 +42,6 @@ fi
 cat simulator.log
 grep -Fq "$marker" simulator.log
 grep -Fq 'Raster' simulator.log
+grep -Fq 'T11 Metal sample budgets passed' simulator.log
 find "$data/Library/Application Support/Worlds" -name '*.world' | grep -q world
 xcrun simctl terminate "$phone" "$id"

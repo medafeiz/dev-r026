@@ -44,6 +44,19 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
 
 using Input=texture2d<float,access::read>;
 using Output=texture2d<float,access::write>;
+// The simulator can execute the same sampling functions without any RT API.
+kernel void verifySampling(device uint4 *counts [[buffer(0)]],uint tid [[thread_position_in_grid]]) {
+    float2 uv=float2((float(tid)+0.5f)/16.f,0.5f);
+    uint4 result=0;
+    for(uint i=0;i<4;i++) {
+        uint2 q=uint2(tid,0);
+        result.x+=sampleBudget(float4(2,peripheralRate(uv,1,false),1,0),q,i);
+        result.y+=sampleBudget(float4(2,peripheralRate(uv,1,true),1,0),q,i);
+        result.z+=sampleBudget(float4(2,peripheralRate(uv,0.25,true),1,0),q,i);
+        result.w+=sampleBudget(float4(0,1,1,0),q,i);
+    }
+    counts[tid]=result;
+}
 float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint code,float z,float4 config) {
     if(config.x==0||code==0) return 0;
     int step=int(config.z);
@@ -85,7 +98,9 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     // Direct, transmission, sky and glossy radiance stay on the current frame.
     float3 reflected=gatherSparse(spec,codes,depth,tid,code,z,f.spec).rgb;
     direct.write(float4(raw.read(tid).rgb+reflected,1),tid);
-    float4 g=gatherSparse(gi,codes,depth,tid,code,z,f.gi);
+    float4 diffuseConfig=f.gi;
+    diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
+    float4 g=gatherSparse(gi,codes,depth,tid,code,z,diffuseConfig);
     float y=luminanceGI(g.rgb);
     float moment=y*y;
     bool changed=f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w;

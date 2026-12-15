@@ -209,14 +209,6 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
     return sum;
 }
 
-int budget(float4 config,uint2 tid,constant Frame &f) {
-    if(config.x==0) return 0;
-    uint div=uint(config.z), frame=uint(f.params.x);
-    if(any(tid%div!=uint2(div/2))) return 0;
-    uint period=uint(max(1.f,1/config.y));
-    if(((tid.x/div+3*(tid.y/div)+frame)%period)!=0) return 0;
-    return int(max(1.f,config.y));
-}
 kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
                      constant uint *faces [[buffer(4)]],
                      constant Emitter *lights [[buffer(3)]],
@@ -242,7 +234,10 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         uint seed=tid.x+tid.y*7589u+uint(f.params.x)*127819u;
         Surface s=material(h,-d,atlas,f);
         c=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
-        int ng=budget(f.gi,tid,f), nr=budget(f.spec,tid,f);
+        float4 diffuseConfig=f.gi;
+        diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
+        int ng=sampleBudget(diffuseConfig,tid,uint(f.params.x));
+        int nr=sampleBudget(f.spec,tid,uint(f.params.x));
         float3 cameraWeight=exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
         if(ng>0 && peak(albedo)>0) {

@@ -108,6 +108,10 @@ struct SettingsPanel: View {
                 if o.gi {
                     count("Diffuse bounces",\.bounces,2...8)
                     samples(\.giSPP,false)
+                    Toggle("Fixed foveated GI",isOn:Binding(get:{o.peripheralGI == true},
+                        set:{game.options.peripheralGI = $0}))
+                    Text("Halves diffuse sample density near screen edges, down to 0.25. Keeps the center, textures, depth and motion at their selected quality. Compute shading only. Hardware rate maps \(cap.variableRasterization ? "available" : "unavailable").")
+                        .font(.caption)
                     choices("Resolution",\.giDiv,["Full","Half","Quarter"],[1,2,4])
                     slide("Range",\.giRange,1...256)
                     slide("Artistic intensity",\.intensity,0...4)

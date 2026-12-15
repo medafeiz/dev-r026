@@ -152,6 +152,13 @@ precondition(verifyQuads(box.mesh())==94)
 print("PASS shared quad diagonals, perpendicular edges, bounds and surface area")
 func verifyHorizon() {
     var options = Options()
+    precondition(!options.usesPeripheralGI)
+    options.peripheralGI = true
+    precondition(options.usesPeripheralGI)
+    options.giSPP = 0.25
+    precondition(!options.usesPeripheralGI && options.bounces==2)
+    options.giSPP = 1; options.gi = false
+    precondition(!options.usesPeripheralGI)
     options.distance = 3
     options.simulationChunks = 2; options.rayChunks = 6; options.horizonChunks = 10
     let ranges = options.detail

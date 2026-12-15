@@ -6,8 +6,10 @@ import MetalFX
 struct Features {
     var hardware = false, spatial = false, temporal = false, interpolation = false, denoising = false
     var edr = false, metal4 = false
+    var variableRasterization = false
     init(_ d: MTLDevice?) {
         guard let d else { return }
+        variableRasterization = d.supportsRasterizationRateMap(layerCount:1)
         #if !targetEnvironment(simulator)
         hardware = d.supportsRaytracing && d.supportsFamily(.apple9)
         #endif
