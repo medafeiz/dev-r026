@@ -88,6 +88,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var failedRT = false, expensiveFX = false
     private var nextRender = 0.0
     private var applied = ""
+    private var metrics = FrameMetrics()
     private var then = CACurrentMediaTime(), start = CACurrentMediaTime()
     private var rendered = 0, shown = 0, generated = 0, gpuMS = 0.0, cpuMS = 0.0, fxMS = 0.0, interpMS = 0.0
     init(_ game: Game) { self.game = game }
@@ -247,7 +248,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             return
         }
         pending = nil
-        guard busy<2 else { return }
+        guard busy<2 else { metrics.backPressure(); return }
         let now = CACurrentMediaTime()
         let state = ProcessInfo.processInfo.thermalState
         var o = game.options
@@ -260,7 +261,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         if now+0.001 < nextRender && lastCut == game.cut { return }
         // Carry display-link rounding error across non-divisor caps such as 90 on 120 Hz.
         nextRender = max(now-0.9/Double(maxHz),nextRender) + 1/Double(cap)
-        let dt = min(0.1,Float(now-then))
+        let interval = now-then
+        let dt = min(0.1,Float(interval))
         then = now
         o.interpolate = o.interpolate && !expensiveFX && maxHz>=cap*2
         if o.dynamic && adaptive>0 && o.scaling != .off {
@@ -291,6 +293,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let uniformReset = lastCut != game.cut || previous == nil
             lastCut = game.cut
             let scene = p.geometry
+            let uploading = !world.ready.isEmpty
             guard scene.ingest(world) else { game.reduceMemory(); return }
             let rebuild = scene.invalid
             let cb = try checked(p.queue.makeCommandBuffer())
@@ -344,6 +347,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             present(actual,view,p,generated:false)
             #endif
             cpuMS = (CACurrentMediaTime()-now)*1000
+            if uniformReset { metrics = FrameMetrics() }
+            metrics.record(uniformReset ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploading)
             previous = uniform; index += 1
             let elapsed = now-start
             if elapsed>=1 {
@@ -381,6 +386,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 if o.caustics != game.options.caustics && o.transmission { notices.append("Photon pass unavailable") }
                 if !world.message.isEmpty { notices.append(world.message) }
                 game.stats = info; game.warning = notices.joined(separator:" · ")
+                if game.options.debug {
+                    game.record(info+"\n"+metrics.summary+"\n"+game.warning)
+                }
                 let budget = 1000/Double(cap)
                 if interpMS>budget*0.45 { expensiveFX = true }
                 let work = gpuMS+fxMS+interpMS

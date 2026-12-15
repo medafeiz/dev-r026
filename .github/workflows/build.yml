@@ -2,7 +2,8 @@ name: MedalightRT device
 on:
   workflow_dispatch:
   push:
-    branches: [medalightRT-phase1]
+    branches: [medalightRT-phase1, medalightRT-v1.1]
+    paths-ignore: ['Docs/**', 'AGENTS.md']
 permissions:
   contents: read
 jobs:
@@ -50,7 +51,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: MedalightRT-IPA
-          path: MedalightRT.ipa
+          path: build/Release/MedalightRT.ipa
           if-no-files-found: error
       - name: Simulator launch and raster smoke check
         timeout-minutes: 6

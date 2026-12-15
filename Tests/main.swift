@@ -1,6 +1,12 @@
 import Foundation
 import simd
 
+var metrics = FrameMetrics()
+for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }
+precondition(metrics.summary.contains("n=300") && metrics.uploads == 200)
+precondition(metrics.summary.contains("250.0/385.0/397.0"))
+print("PASS bounded real-frame percentiles")
+
 var config = Terrain()
 config.seed = -1729
 let key = Tile(-1,0)
