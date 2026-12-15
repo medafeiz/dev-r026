@@ -3,8 +3,35 @@ import simd
 
 struct Controls {
     var walk = SIMD2<Float>.zero
-    var jump = false, crouch = false, sprint = false
+    private(set) var jumpPressed = false, crouchPressed = false
+    var jump = false { didSet { if jump && !oldValue { jumpPressed = true } } }
+    var crouch = false { didSet { if crouch && !oldValue { crouchPressed = true } } }
+    var sprint = false
     var turn = SIMD2<Float>.zero
+    mutating func consume() -> Controls {
+        let sample = self
+        jumpPressed = false; crouchPressed = false; turn = .zero
+        return sample
+    }
+    mutating func cancel(_ key: WritableKeyPath<Controls,Bool>) {
+        self[keyPath:key] = false
+        if key == \.jump { jumpPressed = false }
+        if key == \.crouch { crouchPressed = false }
+    }
+}
+
+struct TickClock {
+    private var last: Double?
+    private var remainder = 0.0
+    static let step = 1.0/60.0
+    mutating func count(at time: Double) -> Int {
+        defer { last = time }
+        guard let last else { return 0 }
+        remainder = min(6*Self.step,remainder+max(0,time-last))
+        let n = Int((remainder+1e-9)/Self.step)
+        remainder = max(0,remainder-Double(n)*Self.step)
+        return n
+    }
 }
 
 struct Player: Codable {
@@ -38,14 +65,16 @@ struct Player: Codable {
         yaw += input.turn.x
         pitch = limited(pitch + input.turn.y,-1.52,1.52)
         let wet = read(cell(position+V3(0,0.6,0))) == .water
-        low = !flying && !wet && input.crouch || blocked(position,1.8,read)
+        let down = input.crouch || input.crouchPressed
+        low = !flying && !wet && down || blocked(position,1.8,read)
         var v = right * input.walk.x + V3(sin(yaw),0,-cos(yaw)) * input.walk.y
         v /= max(1,simd_length(v))
         v *= flying ? (input.sprint ? 15 : 8) : wet ? 3 : low ? 1.65 : input.sprint ? 7 : 4.2
         if flying || wet {
-            velocity = input.jump ? (flying ? 7 : 4) : input.crouch ? (flying ? -7 : -4) : wet ? -0.7 : 0
+            let up = input.jump || input.jumpPressed
+            velocity = up ? (flying ? 7 : 4) : down ? (flying ? -7 : -4) : wet ? -0.7 : 0
         } else {
-            if grounded && input.jump { velocity = 7.8 }
+            if grounded && input.jumpPressed { velocity = 7.8 }
             velocity = max(-28,velocity - 21*dt)
         }
         v.y = velocity

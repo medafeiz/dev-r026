@@ -240,18 +240,14 @@ private struct Inventory: View {
 private struct HUD: View {
     @ObservedObject var game: Game
     @State private var stick = CGSize.zero
-    @State private var drag = CGSize.zero
     @State private var sprint = false
     private var size: CGFloat { CGFloat(game.options.size) }
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                Rectangle().fill(.clear).contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance:0).onChanged { value in
-                        let dx = Float(value.translation.width-drag.width), dy = Float(value.translation.height-drag.height)
-                        game.pad.turn += SIMD2(dx,-dy)*(0.004*game.options.sensitivity)
-                        drag = value.translation
-                    }.onEnded { _ in drag = .zero })
+                TouchArea(change:{ _,delta in
+                    game.pad.turn += SIMD2(Float(delta.x),-Float(delta.y))*(0.004*game.options.sensitivity)
+                })
                 Image(systemName:"plus").font(.title3).shadow(radius:1).allowsHitTesting(false)
                 if let world = game.world {
                     VStack {
@@ -297,12 +293,12 @@ private struct HUD: View {
             Circle().fill(.black.opacity(0.38)).overlay(Circle().stroke(.white.opacity(0.38)))
             Circle().fill(.white.opacity(0.72)).frame(width:42*size).offset(stick)
         }.frame(width:108*size,height:108*size)
-            .gesture(DragGesture(minimumDistance:0).onChanged { value in
-                let x = value.translation.width, y = value.translation.height
+            .overlay(TouchArea(change:{ value,_ in
+                let x = value.x, y = value.y
                 let norm = max(hypot(x,y),35*size)
                 stick = CGSize(width:x/norm*32*size,height:y/norm*32*size)
                 game.pad.walk = SIMD2(Float(x/norm),Float(-y/norm))
-            }.onEnded { _ in stick = .zero; game.pad.walk = .zero })
+            },release:{ _ in stick = .zero; game.pad.walk = .zero }))
     }
     func icon(_ name: String,_ action: @escaping ()->Void) -> some View {
         Button(action:action) {
@@ -311,9 +307,12 @@ private struct HUD: View {
     }
     func hold(_ name: String,_ key: WritableKeyPath<Controls,Bool>) -> some View {
         Image(systemName:name).frame(width:46*size,height:46*size).background(.black.opacity(0.45),in:Circle())
-            .contentShape(Circle()).gesture(DragGesture(minimumDistance:0).onChanged { _ in
+            .overlay(TouchArea(change:{ _,_ in
                 game.pad[keyPath:key] = true
-            }.onEnded { _ in game.pad[keyPath:key] = false })
+            },release:{ cancelled in
+                if cancelled { game.pad.cancel(key) }
+                else { game.pad[keyPath:key] = false }
+            }))
     }
     var actions: some View {
         VStack {

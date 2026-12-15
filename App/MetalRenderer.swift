@@ -87,6 +87,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var previous: Frame?
     private var index = 0, lastCut = -1, busy = 0, adaptive = 0
     private var policy = RenderPolicy()
+    private var tickClock = TickClock()
+    private var tickCut = -1
     private var retry = RetryWindow()
     private var stableSince = 0.0
     private var generation = 0
@@ -284,6 +286,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             game.suspend("Critical temperature. Cooling down.",seconds:5)
             return
         }
+        // Tick independently of the rendered FPS cap, interpolation and GPU back pressure.
+        if tickCut != game.cut { tickCut = game.cut; tickClock = TickClock() }
+        let steps = tickClock.count(at:now)
+        if world.chunks[tile(cell(world.save.player.position))] != nil {
+            for _ in 0..<steps { world.update(Float(TickClock.step),game.pad.consume()) }
+        }
         if let frame = pending, lastCut == game.cut {
             pending = nil; present(frame,view,p,generated:false)
             return
@@ -325,8 +333,6 @@ final class Renderer: NSObject, MTKViewDelegate {
             let hz = maxHz % requestedRate == 0 ? requestedRate : maxHz
             if view.preferredFramesPerSecond != hz { view.preferredFramesPerSecond = hz }
             world.stream(o.distance)
-            world.update(dt,game.pad)
-            game.pad.turn = .zero
             let uniformReset = lastCut != game.cut || previous == nil
             lastCut = game.cut
             let scene = p.geometry

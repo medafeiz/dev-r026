@@ -40,6 +40,33 @@ precondition(player.target(floorBlock)?.hit.z == 2)
 pad.jump = true
 player.tick(1/30,pad,floorBlock)
 precondition(player.position.y > 57)
+var taps = Controls()
+taps.jump = true; taps.jump = false
+taps.turn.x = 1; taps.walk.y = 1
+let pulse = taps.consume()
+precondition(pulse.jumpPressed && !pulse.jump && pulse.turn.x == 1 && pulse.walk.y == 1)
+precondition(!taps.consume().jumpPressed && taps.turn == .zero && taps.walk.y == 1)
+var quick = state.player
+quick.grounded = true
+quick.tick(1/60,pulse,floorBlock)
+precondition(quick.position.y > 57)
+for _ in 0..<90 { quick.tick(1/60,taps.consume(),floorBlock) }
+precondition(quick.grounded)
+taps.crouch = true; taps.jump = true; taps.cancel(\.jump)
+let held = taps.consume()
+precondition(!held.jumpPressed && !held.jump && held.crouch)
+quick.flying = true
+quick.position.y = 65
+quick.tick(1/60,taps.consume(),floorBlock)
+precondition(quick.position.y < 65)
+taps.cancel(\.crouch)
+precondition(!taps.consume().crouch)
+for hz in [20,30,40,60,90,120] {
+    var clock = TickClock(), steps = 0
+    for i in 0...hz { steps += clock.count(at:Double(i)/Double(hz)) }
+    precondition(steps == 60 && clock.count(at:50) == 6)
+}
+print("PASS quick jump, independent holds, flight, cancellation and fixed ticks")
 let archive = Archive(folder:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
 try archive.write(state)
 try archive.write(state)
