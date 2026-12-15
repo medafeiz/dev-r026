@@ -24,6 +24,9 @@ fragment float4 opaqueLayer(Varying v [[stage_in]],texture2d_array<float> tex [[
     return float4(float(code&2047u),float((code>>11u)&2047u),float(code>>22u),distance(v.world,eye.xyz));
 }
 
+static inline float2 pixelMotion(float2 previousUV,float2 pixel,float2 size,float2 jitterDelta) {
+    return clamp(previousUV*size-pixel+jitterDelta,-8192.f,8192.f);
+}
 struct PoseMotion {
     float4 position [[position]];
     float4 previous;
@@ -35,7 +38,7 @@ vertex PoseMotion motionVertex(uint i [[vertex_id]],device const float4 *current
 }
 fragment float2 motionColor(PoseMotion v [[stage_in]],constant float2 &size [[buffer(0)]]) {
     if(v.previous.w<=0.001) discard_fragment();
-    return clamp(project(v.previous)*size-v.position.xy+v.jitter,-8192.f,8192.f);
+    return pixelMotion(project(v.previous),v.position.xy,size,v.jitter);
 }
 
 static inline float3 rasterShade(Surface s,float3 d,constant Frame &f,depth2d<float> shadow,Atlas atlas) {
@@ -93,7 +96,22 @@ using Input=texture2d<float,access::read>;
 using Output=texture2d<float,access::write>;
 // The simulator can execute the same sampling functions without any RT API.
 kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *windTest [[buffer(1)]],
+                           constant float4x4 *camera [[buffer(2)]],device float4 *velocities [[buffer(3)]],
+                           constant float4 &jitter [[buffer(4)]],
                            uint tid [[thread_position_in_grid]]) {
+    // Project, reconstruct from depth and reproject a fixed surface and
+    // a translated one. This checks the inputs to interpolation only.
+    float2 size=float2(1174,540);
+    float4 world=float4((float(tid)-8)*0.05f,0.25f,-float(tid+2),1);
+    float4 clip=camera[0]*world;
+    float2 pixel=project(clip)*size;
+    float4 point=camera[1]*float4(clip.xyz/clip.w,1);
+    point/=point.w;
+    float2 delta=jitter.zw-jitter.xy;
+    float2 still=pixelMotion(project(camera[2]*point),pixel,size,delta);
+    point.xy+=float2(0.25f,-0.125f);
+    float2 shifted=pixelMotion(project(camera[2]*point),pixel,size,delta);
+    velocities[tid]=float4(still,shifted);
     float2 uv=float2((float(tid)+0.5f)/16.f,0.5f);
     uint4 result=0;
     for(uint i=0;i<4;i++) {
@@ -202,8 +220,8 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     }
     float4 prev=f.lastClip*float4(previousPoint,1);
     float2 last=prev.w>0.001 ? project(prev) : uv;
-    float2 velocity=(last-uv)*size+f.jitter.zw-f.jitter.xy;
-    motion.write(float4(clamp(velocity,-8192.f,8192.f),0,0),tid);
+    float2 velocity=prev.w>0.001 ? pixelMotion(last,float2(tid)+0.5f,size,f.jitter.zw-f.jitter.xy) : float2(0);
+    motion.write(float4(velocity,0,0),tid);
     float dist=length(p-f.eye.xyz);
     float2 key=float2(code&2047u,code>>11u);
 

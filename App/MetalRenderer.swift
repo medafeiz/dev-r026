@@ -183,19 +183,33 @@ private final class Pipelines {
             let test = try kernel("verifySampling")
             let output = try checked(device.makeBuffer(length:64*16,options:.storageModeShared))
             let plant = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
+            let velocities = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
+            let current = SIMD2<Float>(0.25,-0.389), prior = SIMD2<Float>(-0.25,0.167)
+            var shifts = V4(current.x,current.y,prior.x,prior.y)
+            let a = projection(1174,540,90,current)
+            let matrices = [a,a.inverse,projection(1174,540,90,prior)]
             let command = try checked(queue.makeCommandBuffer())
             let encoder = try checked(command.makeComputeCommandEncoder())
             encoder.setComputePipelineState(test)
             encoder.setBuffer(output,offset:0,index:0)
             encoder.setBuffer(plant,offset:0,index:1)
+            encoder.setBytes(matrices,length:3*MemoryLayout<simd_float4x4>.stride,index:2)
+            encoder.setBuffer(velocities,offset:0,index:3)
+            encoder.setBytes(&shifts,length:16,index:4)
             let extent = MTLSize(width:16,height:1,depth:1)
             encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
             encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
             let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:64)
             let wind = plant.contents().bindMemory(to:V4.self,capacity:16)
+            let motion = velocities.contents().bindMemory(to:V4.self,capacity:16)
             var moving = false
             for x in 0..<16 {
+                let pixels = Float(587)/Float(x+2)
+                let expectedMotion = V4(0,0,0.25*pixels,0.125*pixels)
+                guard simd_distance(motion[x],expectedMotion)<0.02 else {
+                    throw RenderFailure("Motion vector direction, depth or jitter mismatch at depth \(x+2)")
+                }
                 let expected = SIMD4<UInt32>(4,x==0 || x==15 ? 2 : 4,1,0)
                 guard counts[x] == expected else { throw RenderFailure("Unexpected peripheral sample rate") }
                 let hits: UInt32 = x%2==1 && (x/4)%2==1 ? 1 : 0
@@ -231,6 +245,12 @@ private final class Pipelines {
         sd.maxAnisotropy = o.linear && o.mip ? o.aniso : 1
         return try checked(device.makeSamplerState(descriptor:sd))
     }
+}
+
+private func projection(_ w: Float,_ h: Float,_ fov: Float,_ jitter: SIMD2<Float>) -> simd_float4x4 {
+    let x = 1/tan(fov*Float.pi/360), y = x*w/h, z: Float = 480/(0.05-480)
+    return simd_float4x4(columns:(V4(x,0,0,0),V4(0,y,0,0),
+        V4(jitter.x*2/w,-jitter.y*2/h,z,-1),V4(0,0,0.05*z,0)))
 }
 
 private func viewMatrix(_ p: V3,_ d: V3) -> simd_float4x4 {
@@ -288,6 +308,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         self.game.record("T04 Metal diffuse quarter-rate sequence covered all 16 cells")
                         self.game.record("T06 Metal GGX visibility and integrated energy passed")
                         self.game.record("T06 Metal rough cutoff and internal reflection masks passed")
+                        self.game.record("T07 Metal motion pixel scale, direction and jitter passed at 16 depths")
                         self.game.record("T12 Metal wind passed · rooted plants, moving tips, static stone and distant cutoff")
                     }
                     #endif
@@ -336,13 +357,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let daylight = bodies.day*(1-0.96*bodies.solarCover)
         let haze = max(climate.fog,climate.rain*0.44)
         let exposed = climate.rain>0.01 && world.chunks[tile(cell(camera))]?.openSky(cell(camera)) == true
-        let x = 1/tan(o.fov*Float.pi/360), y = x*w/h, z: Float = 480/(0.05-480)
         let offsets: [SIMD2<Float>] = [[0,-0.167],[-0.25,0.167],[0.25,-0.389],[-0.375,-0.056],
                                       [0.125,0.278],[-0.125,-0.278],[0.375,0.056],[-0.438,0.389]]
         let j = t.jittered ? offsets[index%8] : .zero
-        let proj = simd_float4x4(columns:(V4(x,0,0,0),V4(0,y,0,0),V4(0,0,z,-1),V4(0,0,0.05*z,0)))
-        var jittered = proj
-        jittered.columns.2.x = j.x*2/w; jittered.columns.2.y = -j.y*2/h
+        let jittered = projection(w,h,o.fov,j)
+        var proj = jittered
+        proj.columns.2.x = 0; proj.columns.2.y = 0
+        let x = proj.columns.0.x, y = proj.columns.1.y
         let view = viewMatrix(camera,state.player.forward)
         let clip = jittered*view
         let range = Float(o.detail.horizon*16)

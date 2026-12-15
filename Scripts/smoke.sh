@@ -65,6 +65,7 @@ grep -Fq 'T04 Metal sample positions and depth rejection passed' simulator.log
 grep -Fq 'T04 Metal diffuse quarter-rate sequence covered all 16 cells' simulator.log
 grep -Fq 'T06 Metal GGX visibility and integrated energy passed' simulator.log
 grep -Fq 'T06 Metal rough cutoff and internal reflection masks passed' simulator.log
+grep -Fq 'T07 Metal motion pixel scale, direction and jitter passed' simulator.log
 grep -Fq 'T12 Metal wind passed' simulator.log
 cp "$data"/Documents/Medalight-*.png photo.png
 sips -g pixelHeight -g pixelWidth photo.png
