@@ -374,6 +374,21 @@ var retry = RetryWindow()
 for i in 0..<3 { precondition(!retry.exhausted); retry.failed(Double(i)) }
 precondition(retry.exhausted && retry.next == 17)
 print("PASS independent thermal, pressure, display and feature policies")
+var looks = Looks()
+precondition(looks.save("Quartz",.profile(.ultra)) && !looks.save("quartz",.profile(.low)))
+let firstLook = looks.items[0]
+looks.duplicate(firstLook)
+precondition(looks.save("Water",.profile(.medium),overwriting:firstLook.id))
+let restoredLooks = Looks.restore(try JSONEncoder().encode(looks))
+precondition(restoredLooks.items.count == 2 && restoredLooks.items[0].name == "Water")
+looks.remove(firstLook.id)
+precondition(looks.items.count == 1 && looks.items[0].options.preset == .custom)
+var layout = HUDLayout()
+layout[.jump].x = 0.28
+layout[.move].visible = false
+let savedLayout = HUDLayout.restore(try JSONEncoder().encode(layout))
+precondition(savedLayout[.jump].x == 0.28 && !savedLayout[.move].visible)
+print("PASS named look lifecycle and independent HUD persistence")
 let prior = Options()
 var proposal = prior
 proposal.linear = true

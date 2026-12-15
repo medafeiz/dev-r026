@@ -1,0 +1,100 @@
+import Foundation
+
+struct NamedLook: Codable, Identifiable {
+    let id: UUID
+    var name: String
+    var options: Options
+}
+
+struct Looks: Codable {
+    var version = 1
+    private(set) var items = [NamedLook]()
+    static func restore(_ data: Data?) -> Looks {
+        guard let data, var library = try? JSONDecoder().decode(Looks.self,from:data),
+              library.version==1, library.items.count<=64 else { return Looks() }
+        var ids = Set<UUID>()
+        library.items = library.items.filter { item in
+            guard ids.insert(item.id).inserted, !item.name.isEmpty, item.name.count<=40,
+                  let bytes = try? JSONEncoder().encode(item.options) else { return false }
+            return Options.restore(bytes) == item.options
+        }
+        return library
+    }
+    @discardableResult mutating func save(_ title: String,_ options: Options,overwriting id: UUID? = nil) -> Bool {
+        let name = String(title.trimmingCharacters(in:.whitespacesAndNewlines).prefix(40))
+        guard !name.isEmpty, !items.contains(where:{ $0.id != id && $0.name.lowercased()==name.lowercased() }) else { return false }
+        var copy = options
+        copy.preset = .custom
+        if let id {
+            guard let i = items.firstIndex(where:{ $0.id==id }) else { return false }
+            items[i].options = copy; items[i].name = name
+        } else {
+            guard items.count<64 else { return false }
+            items.append(NamedLook(id:UUID(),name:name,options:copy))
+        }
+        return true
+    }
+    mutating func duplicate(_ item: NamedLook) {
+        for i in 1...64 {
+            if save(String(item.name.prefix(30))+" copy "+String(i),item.options) { break }
+        }
+    }
+    mutating func remove(_ id: UUID) { items.removeAll { $0.id==id } }
+}
+
+extension Options {
+    func applyingGraphics(_ other: Options) -> Options {
+        var new = other
+        new.size = size; new.left = left; new.sound = sound
+        new.fov = fov; new.debug = debug; new.sensitivity = sensitivity
+        return new
+    }
+}
+
+struct Placement: Codable, Equatable {
+    var x: Double
+    var y: Double
+    var scale: Double = 1
+    var alpha: Double = 1
+    var visible = true
+    var valid: Bool {
+        (0...1).contains(x) && (0...1).contains(y) && (0.6...1.8).contains(scale) && (0.15...1).contains(alpha)
+    }
+}
+
+enum Widget: String, CaseIterable, Codable {
+    case pause, view, flight, sprint, inventory, held, meters, move, jump, crouch, place, mine, slots, crosshair, diagnostics
+    var initial: Placement {
+        switch self {
+        case .pause: return Placement(x:0.035,y:0.08)
+        case .view: return Placement(x:0.105,y:0.08)
+        case .flight: return Placement(x:0.175,y:0.08)
+        case .sprint: return Placement(x:0.245,y:0.08)
+        case .inventory: return Placement(x:0.965,y:0.08)
+        case .held: return Placement(x:0.82,y:0.08)
+        case .meters: return Placement(x:0.50,y:0.08)
+        case .move: return Placement(x:0.09,y:0.71)
+        case .jump: return Placement(x:0.96,y:0.62)
+        case .crouch: return Placement(x:0.96,y:0.79)
+        case .place: return Placement(x:0.882,y:0.79)
+        case .mine: return Placement(x:0.882,y:0.62)
+        case .slots: return Placement(x:0.5,y:0.94)
+        case .crosshair: return Placement(x:0.5,y:0.5,alpha:0.60)
+        case .diagnostics: return Placement(x:0.27,y:0.35)
+        }
+    }
+    var mirror: Bool { [.move,.jump,.crouch,.place,.mine].contains(self) }
+}
+
+struct HUDLayout: Codable {
+    private var placements = [Widget:Placement]()
+    subscript(_ id: Widget) -> Placement {
+        get { placements[id] ?? id.initial }
+        set { if newValue.valid { placements[id] = newValue } }
+    }
+    static func restore(_ data: Data?) -> HUDLayout {
+        guard let data,let layout = try? JSONDecoder().decode(HUDLayout.self,from:data),
+              layout.placements.values.allSatisfy(\.valid) else { return HUDLayout() }
+        return layout
+    }
+}

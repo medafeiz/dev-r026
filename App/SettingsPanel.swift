@@ -40,6 +40,7 @@ struct SettingsPanel: View {
                 Text("\(cap.hardware ? "Hardware RT" : "Raster only") · Metal 4 \(cap.metal4 ? "available" : "unavailable") · MetalFX denoise \(cap.denoising ? "available" : "unavailable")")
                     .font(.caption)
                 if o.preset == .custom {
+                    LookLibrary(game:game)
                     presentation
                     lighting
                     appearance
@@ -55,15 +56,13 @@ struct SettingsPanel: View {
                 toggle("Left-handed layout",\.left)
                 toggle("Sound",\.sound)
                 toggle("Performance overlay",\.debug)
+                HUDSettings(game:game)
             }
         }.scrollContentBackground(.hidden).buttonStyle(.automatic)
     }
     private func selectPreset(_ preset: Preset) {
         if preset == .custom { game.options.preset = preset; return }
-        var new = Options.profile(preset)
-        new.size = o.size; new.left = o.left; new.sound = o.sound
-        new.fov = o.fov; new.debug = o.debug; new.sensitivity = o.sensitivity
-        game.options = new
+        game.options = o.applyingGraphics(.profile(preset))
     }
     @ViewBuilder private var presentation: some View {
         DisclosureGroup("Display & performance") {

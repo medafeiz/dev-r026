@@ -65,6 +65,12 @@ final class Game: ObservableObject {
     let archive: Archive
     let audio = Soundscape()
     @Published var options: Options
+    @Published var looks = Looks.restore(UserDefaults.standard.data(forKey:"looks.v1")) {
+        didSet { prefs.set(try? JSONEncoder().encode(looks),forKey:"looks.v1") }
+    }
+    @Published var hud = HUDLayout.restore(UserDefaults.standard.data(forKey:"hud.v1")) {
+        didSet { prefs.set(try? JSONEncoder().encode(hud),forKey:"hud.v1") }
+    }
     private(set) var change: GraphicsChange?
     private var originalOptions: Options?
     @Published var world: World?

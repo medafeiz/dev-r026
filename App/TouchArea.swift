@@ -6,15 +6,18 @@ import UIKit
 struct TouchArea: UIViewRepresentable {
     var change: (CGPoint,CGPoint) -> Void
     var release: (Bool) -> Void = { _ in }
+    var doubleTap: (() -> Void)?
 
     final class Pad: UIView {
         var change: ((CGPoint,CGPoint) -> Void)?
         var release: ((Bool) -> Void)?
+        var doubleTap: (() -> Void)?
         private var owner: UITouch?
         private var start = CGPoint.zero
         private var last = CGPoint.zero
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             guard owner == nil, let t = touches.first else { return }
+            if t.tapCount==2, let doubleTap { doubleTap(); return }
             owner = t
             start = t.location(in:self); last = start
             change?(.zero,.zero)
@@ -46,6 +49,7 @@ struct TouchArea: UIViewRepresentable {
     }
     func updateUIView(_ pad: Pad,context: Context) {
         pad.change = change; pad.release = release
+        pad.doubleTap = doubleTap
     }
     static func dismantleUIView(_ pad: Pad, coordinator: ()) { pad.finish(true) }
 }

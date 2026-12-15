@@ -73,7 +73,7 @@ private struct Root: View {
             }
             else if game.panel == .play { HUD(game:game) }
             else {
-                if game.world != nil { Color.black.opacity(0.58).ignoresSafeArea() }
+                if game.world != nil { Color.black.opacity(0.18).ignoresSafeArea() }
                 VStack(spacing:8) {
                     if game.panel != .worlds && game.panel != .pause {
                         HStack {
@@ -101,7 +101,10 @@ private struct Root: View {
                     }
                     if !game.status.isEmpty { Text(game.status).font(.caption).foregroundStyle(.yellow).lineLimit(3) }
                 }
-                .padding(14).frame(maxWidth:960).buttonStyle(.bordered).tint(mint)
+                .padding(16).frame(maxWidth:960)
+                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:26,style:.continuous))
+                .overlay(RoundedRectangle(cornerRadius:26).stroke(.white.opacity(0.19),lineWidth:0.7))
+                .padding(10).buttonStyle(.bordered).tint(mint)
                 .disabled(game.loading || (game.panel == .worlds && game.saving))
                 if game.loading { ProgressView().padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:16)) }
             }
@@ -310,63 +313,101 @@ private struct HUD: View {
     @State private var stick = CGSize.zero
     @State private var sprint = false
     private var size: CGFloat { CGFloat(game.options.size) }
+    @ViewBuilder private func control<C: View>(_ id: Widget,_ bounds: CGSize,_ width: CGFloat,_ height: CGFloat,
+                                             @ViewBuilder content: () -> C) -> some View {
+        let spec = game.hud[id]
+        if spec.visible {
+            let left = id.mirror && game.options.left
+            let scale = min(CGFloat(spec.scale),bounds.width/width,bounds.height/height)
+            let dx = width*scale/2, dy = height*scale/2
+            let x = limited(CGFloat(left ? 1-spec.x : spec.x)*bounds.width,dx,bounds.width-dx)
+            let y = limited(CGFloat(spec.y)*bounds.height,dy,bounds.height-dy)
+            content().scaleEffect(scale).opacity(spec.alpha).position(x:x,y:y)
+        }
+    }
     var body: some View {
-        GeometryReader { geo in
+        GeometryReader { proxy in
+            let bounds = proxy.size
             ZStack {
                 TouchArea(change:{ _,delta in
                     game.pad.turn += SIMD2(Float(delta.x),-Float(delta.y))*(0.004*game.options.sensitivity)
-                })
-                Image(systemName:"plus").font(.title3).shadow(radius:1).allowsHitTesting(false)
-                if let world = game.world {
-                    VStack {
-                        HStack {
-                            icon("pause.fill") { game.pause() }
-                            icon("person.crop.rectangle") { world.save.player.third.toggle(); game.cut += 1 }
-                            if world.save.survival == nil {
-                                icon(world.save.player.flying ? "airplane.circle.fill" : "airplane") {
-                                    world.save.player.flying.toggle(); world.save.player.velocity = 0
-                                    game.objectWillChange.send()
-                                }
-                            }
-                            icon(sprint ? "hare.fill" : "hare") { sprint.toggle(); game.pad.sprint = sprint }
-                            Spacer()
-                            Text(world.save.player.slots[world.save.player.slot].name).font(.caption.bold()).shadow(radius:2)
-                            icon("square.grid.3x3.fill") { game.pause(); game.panel = .inventory }
-                        }
-                        if let life = world.save.survival {
-                            Text("♥ \(Int(ceil(life.health)))   Food \(Int(ceil(life.hunger)))   Air \(Int(ceil(life.air)))   ·   \(life.tool.rawValue)")
-                                .font(.caption.bold()).padding(4).background(.black.opacity(0.55),in:Capsule())
-                        }
-                        if !game.warning.isEmpty { Text(game.warning).font(.caption2).padding(3).background(.black.opacity(0.6)) }
-                        if game.options.debug {
-                            Text(game.stats).font(.system(size:10,design:.monospaced)).padding(5)
-                                .background(.black.opacity(0.65)).frame(maxWidth:.infinity,alignment:.leading).allowsHitTesting(false)
-                        }
-                        Spacer()
-                        HStack(spacing:4) {
-                            ForEach(0..<9,id:\.self) { i in
-                                let b = world.save.player.slots[i]
-                                Button { world.save.player.slot = i; game.objectWillChange.send() } label: {
-                                    Image(systemName:"cube.fill").font(.title3).foregroundStyle(b.tint)
-                                        .frame(width:min(39,geo.size.width*0.055),height:36)
-                                        .background(.black.opacity(0.64),in:RoundedRectangle(cornerRadius:7))
-                                        .overlay(alignment:.bottomTrailing) {
-                                            if let life = world.save.survival {
-                                                Text("\(life.bag[b,default:0])").font(.caption2.bold()).shadow(radius:2)
-                                            }
-                                        }
-                                        .overlay(RoundedRectangle(cornerRadius:7).stroke(i==world.save.player.slot ? mint : .clear,lineWidth:2))
-                                }
-                            }
-                        }
+                },doubleTap:game.hud[.pause].visible ? nil : { game.pause() })
+                if let w = game.world {
+                    status(w,bounds)
+                    buttons(w,bounds)
+                    control(.slots,bounds,390,42) { slots(w) }
+                    control(.move,bounds,108*size,108*size) { movement }
+                    control(.mine,bounds,44*size,44*size) { icon("minus.square.fill") { edit(false) } }
+                    control(.place,bounds,44*size,44*size) { icon("plus.square.fill") { edit(true) } }
+                    control(.jump,bounds,46*size,46*size) { hold("arrow.up",\.jump) }
+                    control(.crouch,bounds,46*size,46*size) { hold("arrow.down",\.crouch) }
+                    control(.crosshair,bounds,12,12) {
+                        Image(systemName:"plus").font(.system(size:10,weight:.medium)).shadow(radius:1).allowsHitTesting(false)
                     }
-                    HStack {
-                        if game.options.left { actions; Spacer(); movement }
-                        else { movement; Spacer(); actions }
-                    }.frame(maxHeight:.infinity,alignment:.bottom).padding(.bottom,48)
                 }
-            }.padding(.horizontal,6).padding(.vertical,4).foregroundStyle(.white)
+                if !game.warning.isEmpty {
+                    Text(game.warning).font(.caption2).padding(4).background(.black.opacity(0.6),in:Capsule())
+                        .frame(maxWidth:bounds.width*0.65).position(x:bounds.width*0.5,y:bounds.height*0.18)
+                        .allowsHitTesting(false)
+                }
+            }.foregroundStyle(.white)
         }
+    }
+    @ViewBuilder private func buttons(_ world: World,_ area: CGSize) -> some View {
+        control(.pause,area,44*size,44*size) { icon("pause.fill") { game.pause() } }
+        control(.view,area,44*size,44*size) {
+            icon("person.crop.rectangle") { world.save.player.third.toggle(); game.cut += 1 }
+        }
+        if world.save.survival == nil {
+            control(.flight,area,44*size,44*size) {
+                icon(world.save.player.flying ? "airplane.circle.fill" : "airplane") {
+                    world.save.player.flying.toggle(); world.save.player.velocity = 0
+                    game.objectWillChange.send()
+                }
+            }
+        }
+        control(.sprint,area,44*size,44*size) {
+            icon(sprint ? "hare.fill" : "hare") { sprint.toggle(); game.pad.sprint = sprint }
+        }
+        control(.inventory,area,44*size,44*size) {
+            icon("square.grid.3x3.fill") { game.pause(); game.panel = .inventory }
+        }
+    }
+    @ViewBuilder private func status(_ world: World,_ area: CGSize) -> some View {
+        control(.held,area,132,22) {
+            Text(world.save.player.slots[world.save.player.slot].name).font(.caption.bold())
+                .lineLimit(1).frame(width:132).shadow(radius:2).allowsHitTesting(false)
+        }
+        if let life = world.save.survival {
+            control(.meters,area,210,28) {
+                Text("♥ \(Int(ceil(life.health)))   Food \(Int(ceil(life.hunger)))   Air \(Int(ceil(life.air)))   ·   \(life.tool.rawValue)")
+                    .font(.caption.bold()).padding(4).background(.black.opacity(0.55),in:Capsule()).allowsHitTesting(false)
+            }
+        }
+        if game.options.debug {
+            control(.diagnostics,area,420,112) {
+                Text(game.stats).font(.system(size:10,design:.monospaced)).padding(5)
+                    .frame(width:410,alignment:.leading).background(.black.opacity(0.65)).allowsHitTesting(false)
+            }
+        }
+    }
+    private func slots(_ world: World) -> some View {
+        HStack(spacing:3) {
+            ForEach(0..<9,id:\.self) { i in
+                let b = world.save.player.slots[i]
+                Button { world.save.player.slot = i; game.objectWillChange.send() } label: {
+                    Image(systemName:"cube.fill").font(.title3).foregroundStyle(b.tint)
+                        .frame(width:39,height:36)
+                        .background(.black.opacity(0.45),in:RoundedRectangle(cornerRadius:7))
+                        .overlay(alignment:.bottomTrailing) {
+                            if let life = world.save.survival {
+                                Text("\(life.bag[b,default:0])").font(.caption2.bold()).shadow(radius:2)
+                            }
+                        }
+                        .overlay(RoundedRectangle(cornerRadius:7).stroke(i==world.save.player.slot ? mint : .clear,lineWidth:1.5))
+                }.accessibilityLabel("Slot \(i+1), "+b.name)
+            }
+        }.padding(3).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:11))
     }
     var movement: some View {
         ZStack {
@@ -393,12 +434,6 @@ private struct HUD: View {
                 if cancelled { game.pad.cancel(key) }
                 else { game.pad[keyPath:key] = false }
             }))
-    }
-    var actions: some View {
-        VStack {
-            HStack { icon("minus.square.fill") { edit(false) }; hold("arrow.up",\.jump) }
-            HStack { icon("plus.square.fill") { edit(true) }; hold("arrow.down",\.crouch) }
-        }
     }
     func edit(_ place: Bool) {
         if let b = game.world?.interact(place:place) { game.audio.play(b); game.objectWillChange.send() }
