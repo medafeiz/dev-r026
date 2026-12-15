@@ -125,6 +125,7 @@ final class World {
     private var nearby = [Tile]()
     private var center: Tile?
     private var radius = 0
+    private(set) var streamEpoch = 0
     var ready: [(Tile,[V4])] = []
     var message = ""
     var stepped: ((Block)->Void)?
@@ -158,6 +159,7 @@ final class World {
     func stream(_ range: Int) {
         let here = tile(cell(save.player.position))
         if radius != range || center != here {
+            streamEpoch &+= 1
             center = here; radius = range
             nearby = []
             let r = Int32(range)
@@ -175,18 +177,25 @@ final class World {
             changedRegions = changedRegions.filter { keep.contains($0.key) }
             ready.removeAll { !keep.contains($0.0) }
         }
-        guard ready.count < 3 else { return }
+        guard ready.count < 3, busy.count < 2, !dirty.isEmpty || chunks.count < nearby.count else { return }
         for key in nearby {
             if busy.count >= 2 { break }
             guard !busy.contains(key), dirty.contains(key) || chunks[key] == nil else { continue }
             let terrain = save.terrain, serial = revision[key,default:0]
+            let existing = chunks[key]
             var edits: [Cell:Block] = [:]
-            for dx: Int32 in -1...1 {
-                for dz: Int32 in -1...1 {
-                    if let changes = index[key &+ Tile(dx,dz)] { edits.merge(changes) { a,_ in a } }
+            if existing == nil {
+                for dx: Int32 in -1...1 {
+                    for dz: Int32 in -1...1 {
+                        if let changes = index[key &+ Tile(dx,dz)] {
+                            for (p,b) in changes where (-1...16).contains(p.x-key.x*16) && (-1...16).contains(p.z-key.y*16) {
+                                edits[p] = b
+                            }
+                        }
+                    }
                 }
             }
-            let snapshot = edits, existing = chunks[key]
+            let snapshot = edits
             var depths: [Cell:UInt8] = [:]
             if existing == nil, let water = save.water {
                 for (p,b) in edits where b == .water { depths[p] = water[p] }

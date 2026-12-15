@@ -161,6 +161,7 @@ struct Chunk {
     private let minX: Int32, minZ: Int32
     // One-cell apron keeps surface decisions independent of streaming order.
     private var cells = [UInt8](repeating: 0, count: 18*18*256)
+    private var ceiling: Int32 = 0
     private var water: [Cell:UInt8] = [:]
     mutating func setWater(_ p: Cell,_ level: UInt8?) {
         if covers(p.x,p.z) { water[p] = level }
@@ -178,6 +179,7 @@ struct Chunk {
         set {
             guard covers(p.x,p.z), p.y >= 0, p.y < 256 else { return }
             cells[offset(p)] = newValue.rawValue
+            if newValue != .air { ceiling = max(ceiling,p.y+1) }
         }
     }
     mutating func observatory() {
@@ -203,7 +205,8 @@ struct Chunk {
     }
 
     // Each surface stores its material, face direction and the adjacent medium.
-    // Merge coplanar strips. World-space UVs repeat across the whole strip.
+    // Merge identical runs across consecutive rows, never across a material,
+    // medium, face or level boundary. World-space UVs repeat on large quads.
     func mesh() -> [V4] {
         var vertices: [V4] = []
         vertices.reserveCapacity(4096)
@@ -213,8 +216,10 @@ struct Chunk {
             var normal = Cell.zero
             normal[axis] = sign
             let origin = Cell(key.x*16,0,key.y*16)
-            let size = Cell(16,256,16)
+            let size = Cell(16,ceiling,16)
+            var spans = [Int](repeating:-1,count:16)
             for layer: Int32 in 0..<size[axis] {
+                for i in spans.indices { spans[i] = -1 }
                 for row: Int32 in 0..<size[v] {
                     var p = origin
                     p[axis] += layer; p[v] += row
@@ -267,6 +272,15 @@ struct Chunk {
                         var du = V3.zero, dv = V3.zero
                         du[u] = Float(p[u]-start); dv[v] = 1
                         let code = Float(Int(b.rawValue)*8 + face + (other.medium ? Int(other.rawValue)*256 : 0))
+                        let column = Int(start-origin[u]), last = spans[column]
+                        if last >= 0 && vertices[last].w == code &&
+                            vertices[last+2][v] == a[v] && vertices[last+2][u] == Float(p[u]) {
+                            vertices[last+2][v] += 1
+                            vertices[last+3][v] += 1
+                            vertices[last+4][v] += 1
+                            continue
+                        }
+                        spans[column] = vertices.count
                         let q = V4(a,code), r = V4(a+du,code), s = V4(a+du+dv,code), t = V4(a+dv,code)
                         vertices.append(contentsOf: [q,r,s,q,s,t])
                     }

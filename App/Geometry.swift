@@ -32,8 +32,18 @@ final class Geometry {
     var bytes: Int { meshes.values.reduce(0) { $0+$1.vertices.length } }
     #endif
     let device: MTLDevice
+    private var trimmedEpoch = -1
+    // Reserve logical room for a replacement color set before growing distant
+    // geometry. The Metal working-set recommendation is a hint, not free RAM.
+    var outputHeadroom = 0
+    private func admits(_ newBytes: Int) -> Bool {
+        let hint = device.recommendedMaxWorkingSetSize
+        return hint == 0 || UInt64(device.currentAllocatedSize+newBytes+outputHeadroom) < hint
+    }
     init(_ d: MTLDevice) { device = d }
     func trim(_ world: World) {
+        guard trimmedEpoch != world.streamEpoch else { return }
+        trimmedEpoch = world.streamEpoch
         for key in meshes.keys where world.chunks[key] == nil {
             meshes[key] = nil
             invalid = true
@@ -45,7 +55,8 @@ final class Geometry {
             let (key,data) = world.ready[0]
             if data.isEmpty { meshes[key] = nil }
             else {
-                guard bytes + data.count*16 < 192*1024*1024, let m = try? Batch(device,data) else { return false }
+                guard bytes + data.count*16 < 192*1024*1024, admits(data.count*16),
+                      let m = try? Batch(device,data) else { return false }
                 meshes[key] = m
             }
             world.ready.removeFirst()
@@ -63,6 +74,7 @@ final class Geometry {
                        _ cb: MTLCommandBuffer) throws -> MTLAccelerationStructure {
         let sizes = device.accelerationStructureSizes(descriptor:descriptor)
         guard bytes+sizes.accelerationStructureSize < 228*1024*1024,
+              admits(sizes.accelerationStructureSize+sizes.buildScratchBufferSize),
               sizes.buildScratchBufferSize < 64*1024*1024 else { throw RenderFailure("Ray geometry limit") }
         let target = try checked(device.makeAccelerationStructure(size:sizes.accelerationStructureSize))
         let scratch = try checked(device.makeBuffer(length:max(256,sizes.buildScratchBufferSize),options:.storageModePrivate))
@@ -125,7 +137,18 @@ final class Geometry {
     func draw(_ enc: MTLRenderCommandEncoder, matrix: simd_float4x4, player: Player, camera: V3) {
         var m = matrix
         enc.setVertexBytes(&m,length:64,index:1)
-        for mesh in meshes.values {
+        // Only cull the raster pass. Off-screen occluders and reflectors stay
+        // in the acceleration structure and in the independent sun frustum.
+        let row0 = m.transpose.columns.0, row1 = m.transpose.columns.1
+        let row2 = m.transpose.columns.2, row3 = m.transpose.columns.3
+        let planes = [row3+row0,row3-row0,row3+row1,row3-row1,row2,row3-row2]
+        for (key,mesh) in meshes {
+            let center = V4(Float(key.x*16+8),128,Float(key.y*16+8),1)
+            let outside = planes.contains { plane in
+                let radius = 8*(abs(plane.x)+abs(plane.z))+128*abs(plane.y)
+                return simd_dot(plane,center) < -radius
+            }
+            if outside { continue }
             enc.setVertexBuffer(mesh.vertices,offset:0,index:0)
             enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:mesh.count)
         }

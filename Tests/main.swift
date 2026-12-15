@@ -28,7 +28,17 @@ for z: Int32 in 0...15 {
 precondition(tile(Cell(-1,0,-17)) == Tile(-1,-2))
 config.kind = .flat
 let flat = config.generate(.zero,edits:[:])
-precondition(flat.mesh().count == 16*6)
+precondition(flat.mesh().count == 6)
+var box = Chunk(.zero)
+for x: Int32 in 1...4 {
+    for z: Int32 in 1...5 {
+        for y: Int32 in 8...10 { box[Cell(x,y,z)] = .basalt }
+    }
+}
+precondition(box.mesh().count == 36)
+box[Cell(2,10,2)] = .turf
+precondition(box.mesh().count > 36)
+print("PASS two-axis meshing: flat 6 vertices, rectangular solid 36, material boundary preserved")
 for plant in [Block.flower,.grass,.leaves] {
     var cut = Chunk(.zero)
     cut[Cell(1,20,1)] = plant

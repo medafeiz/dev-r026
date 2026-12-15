@@ -124,6 +124,12 @@ final class Targets {
     let depth, codes, shadow, raw, gi, spec, motion, modulation: MTLTexture
     let history, guides, output: [MTLTexture]
     let local: MTLTexture
+    /// Resource sizes exclude MetalFX private implementation allocations.
+    var outputBytes: Int { output.reduce(0) { $0+$1.allocatedSize } + (generated?.allocatedSize ?? 0) }
+    var targetBytes: Int {
+        let base = [depth,codes,shadow,raw,gi,spec,motion,modulation,local]
+        return (base+history+guides+auxiliary).reduce(outputBytes) { $0+$1.allocatedSize }
+    }
     #if canImport(MetalFX)
     var spatial: MTLFXSpatialScaler?
     var temporal: MTLFXTemporalScaler?

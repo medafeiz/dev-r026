@@ -389,6 +389,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             try p.updateSampler(o)
             if let replacement {
                 buffers = replacement
+                p.geometry.outputHeadroom = replacement.outputBytes
+                game.record("Targets \(replacement.targetBytes>>20) MiB · color set \(replacement.outputBytes>>20) MiB · Metal working-set hint \(device.recommendedMaxWorkingSetSize>>20) MiB")
                 previous = nil
                 fxMS = 0; interpMS = 0
             }
@@ -490,7 +492,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let presentation = "\(s) presented · \(g) generated/s"
                 #endif
                 let info = "\(r) rendered · \(presentation)\n\(ms)\n\(label)\n" +
-                    "\(world.chunks.count) loaded · \(scene.meshes.count) drawn · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
+                    "\(world.chunks.count) loaded · \(scene.meshes.count) meshes · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
                     "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
                     "Active \(o.distance) chunks · GI \(o.gi ? o.bounces : 0)b \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)\n" +
                     "FG requested \(game.options.interpolate) · active \(t.generated != nil) · render cap \(cap)"
