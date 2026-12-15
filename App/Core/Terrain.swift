@@ -218,6 +218,12 @@ struct Chunk {
     func covers(_ x: Int32, _ z: Int32) -> Bool {
         x >= minX && x < minX+18 && z >= minZ && z < minZ+18
     }
+    func openSky(_ p: Cell) -> Bool {
+        guard covers(p.x,p.z) else { return false }
+        if p.y+1>=ceiling { return true }
+        for y in max(0,p.y+1)..<ceiling where self[Cell(p.x,y,p.z)].solid { return false }
+        return true
+    }
     private func offset(_ p: Cell) -> Int { Int(((p.x-minX)*18 + p.z-minZ)*256 + p.y) }
     subscript(p: Cell) -> Block {
         get {

@@ -59,7 +59,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         }
     }
     if(f.effects.x==0) {
-        return c+brdf(s,wo,f.sun.xyz)*sunlight(f)*visibilityMap(s.p,shadow,f);
+        return c+brdf(s,wo,f.sun.xyz)*incoming(s.p,f)*visibilityMap(s.p,shadow,f);
     }
     int count=primary ? int(f.effects.x) : 1;
     float3 sum=0;
@@ -69,7 +69,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         if(dot(wi,s.n)>0)
             sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
     }
-    return c+sunlight(f)*sum/float(count);
+    return c+incoming(s.p,f)*sum/float(count);
 }
 
 float3 indirect(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
@@ -118,7 +118,7 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
         // GGX half-vector PDF, including the reflection Jacobian.
         throughput*=fresnel(f0(s),vh)*smith(nv,a2)*smith(nl,a2)*vh/max(1e-5f,nv*dot(s.n,h));
         Hit hit=trace(scene,atlas,s.p,wi,f.spec.w);
-        if(!hit.code) { sum+=throughput*skyLight(wi,f,false); break; }
+        if(!hit.code) { sum+=throughput*skyAt(s.p,wi,f,true); break; }
         wo=-wi;
         s=material(hit,wo,atlas,f);
         sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,false);
@@ -185,7 +185,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
         Hit hit=trace(scene,atlas,s.p,d,f.medium.w);
         sum+=weight*haze(float3(0),m,hit.t);
         weight*=exp(-absorption(m)*hit.t);
-        if(!hit.code) return sum+weight*skyLight(d,f,true);
+        if(!hit.code) return sum+weight*skyAt(s.p,d,f,true);
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
             float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false,false);
@@ -198,7 +198,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
                 if(k<262144 && s.n.y>0.5) {
                     float flux=float(atomic_load_explicit(map+k,memory_order_relaxed))/256;
                     // Add only the focused excess over the straight shadow estimate.
-                    base+=diffuse(s)*sunlight(f)*max(0.f,flux-1)*f.sun.y/pi;
+                    base+=diffuse(s)*incoming(s.p,f)*max(0.f,flux-1)*f.sun.y/pi;
                 }
             }
             return sum+weight*base;
@@ -234,7 +234,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     if(f.params.w>0 && (code&524288u)==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
     float3 albedo=0;
-    float3 c=skyLight(d,f,true);
+    float3 c=0;
     if(h.code) {
         uint seed=tid.x+tid.y*7589u+uint(f.params.x)*127819u;
         Surface s=material(h,-d,atlas,f);
@@ -272,8 +272,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             }
             else c+=s.color*0.24;
         }
-        c=finish(c,h,d,f,shadow);
-    } else { c=haze(c,uint(f.medium.z),18); }
+        c=finish(c,h,d,f,shadow,atlas);
+    } else { c=haze(skyLight(d,f,true),uint(f.medium.z),18); }
     raw.write(float4(clamp(c,0.f,64.f),1),tid);
     gi.write(clamp(g,0.f,64.f),tid);
     spec.write(clamp(r,0.f,64.f),tid);

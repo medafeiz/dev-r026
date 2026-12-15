@@ -172,36 +172,131 @@ static inline float3 incidentLamp(Emitter e,Surface s,float3 wo,thread float3 &w
     return brdf(s,wo,wi)*decodeSRGB(e.color.rgb)*e.center.w*coneFactor(e,-wi)*falloff;
 }
 static inline float3 sunlight(constant Frame &f) {
-    return mix(float3(1,0.46,0.22),float3(1,0.94,0.81),smoothstep(0.f,0.42f,f.sun.y))*f.sun.w;
+    float3 solar=mix(float3(1,0.37,0.13),float3(1,0.955,0.87),smoothstep(0.f,0.46f,f.sun.y));
+    float3 lunar=mix(float3(0.53,0.68,1),float3(1,0.22,0.075),f.moon.w);
+    return (dot(f.sun.xyz,f.solar.xyz)>0.9999f ? solar : lunar)*f.sun.w;
 }
+
 static inline float hashCloud(float3 p) {
     float3 q=fract(p*float3(0.1031,0.11369,0.13787));
     q+=dot(q,q.yzx+19.19);
     return fract((q.x+q.y)*q.z);
 }
-static inline float3 skyLight(float3 d,constant Frame &f,bool disc) {
-    float t=powr(saturate(d.y+0.015),0.42f);
-    float3 color=mix(float3(0.71,0.82,0.97),float3(0.095,0.35,0.83),t)*f.sky.w;
-    float mu=saturate(dot(d,f.sun.xyz));
-    color+=sunlight(f)*(0.06*powr(mu,20.f)+0.015*powr(mu,3.f));
-    if (disc) color+=sunlight(f)*smoothstep(0.99994f,0.99999f,mu)*3;
-    if (disc && d.y>0.04 && f.sky.x>0) {
-        float density=0;
-        int steps=f.sky.x==1 ? 1 : 9;
-        for(int i=0;i<steps;i++) {
-            float3 p=(f.eye.xyz+d*((146+i*1.5-f.eye.y)/d.y)+float3(f.sky.z,0,0))/14;
-            float a=hashCloud(floor(p));
-            if(steps>1) {
-                float2 w=smoothstep(float2(0),float2(1),fract(p.xz));
-                float3 k=floor(p);
-                a=mix(mix(a,hashCloud(k+float3(1,0,0)),w.x),
-                      mix(hashCloud(k+float3(0,0,1)),hashCloud(k+float3(1,0,1)),w.x),w.y);
-            }
-            density+=smoothstep(0.56f,0.83f,a)/float(steps);
-        }
-        color=mix(color,float3(f.sky.w*1.35),density*0.85);
+static inline float noise3(float3 p) {
+    float3 i=floor(p), a=fract(p);
+    a=a*a*(3-2*a);
+    float2 result;
+    for(int j=0;j<2;j++) {
+        float3 q=i+float3(0,0,j);
+        result[j]=mix(mix(hashCloud(q),hashCloud(q+float3(1,0,0)),a.x),
+                      mix(hashCloud(q+float3(0,1,0)),hashCloud(q+float3(1,1,0)),a.x),a.y);
     }
-    return color;
+    return mix(result.x,result.y,a.z);
+}
+static inline float phaseHG(float mu,float g) {
+    float d=max(0.01f,1+g*g-2*g*mu);
+    return (1-g*g)/(4*pi*d*sqrt(d));
+}
+// A finite, advected world-space density field. Cheap samples for optical
+// depth and additional erosion detail only along the view ray.
+static inline float cloud(float3 p,constant Frame &f,bool detail) {
+    float h=(p.y-137.f)/38.f;
+    if(h<=0 || h>=1 || f.sky.x<0.5f) return 0;
+    p.xz+=f.sky.z*float2(0.91,0.28);
+    float cover=f.weather.x;
+    if(f.sky.x<1.5f) {
+        float3 cell=floor(p/float3(14,6,14));
+        return step(1.12f-cover,hashCloud(cell))*step(0.21f,h)*step(h,0.73f);
+    }
+    float profile=smoothstep(0.f,0.16f,h)*(1-smoothstep(0.45f,1.f,h));
+    float3 q=p*float3(0.016,0.033,0.016);
+    float shape=noise3(q)+0.74f*cover-0.63f-(1-profile)*0.54f;
+    if(shape<=-0.18f) return 0;
+    if(detail) {
+        shape+=0.27f*(noise3(q*2.67f+9.f)-0.5f);
+        shape+=0.1f*(noise3(q*6.1f-4.f)-0.5f);
+    }
+    return smoothstep(-0.05f,0.31f,shape)*profile;
+}
+static inline float cloudShadow(float3 p,constant Frame &f) {
+    if(f.sky.x==0 || p.y>=175 || f.sun.y<0.025f) return 1;
+    float y=max(p.y,137.f);
+    float dt=(175-y)/(3*max(0.09f,f.sun.y));
+    float3 start=p+f.sun.xyz*((y-p.y)/f.sun.y);
+    float optical=0;
+    for(int i=0;i<3;i++) optical+=cloud(start+f.sun.xyz*((i+0.5f)*dt),f,false);
+    return exp(-optical*dt*0.086f);
+}
+static inline float3 incoming(float3 p,constant Frame &f) {
+    return sunlight(f)*cloudShadow(p,f);
+}
+// Single-scattering slab with wavelength-dependent Rayleigh extinction,
+// Mie phase and an isotropic approximation for higher orders.
+static inline float3 atmosphere(float3 d,constant Frame &f) {
+    float mu=clamp(dot(d,f.sun.xyz),-1.f,1.f);
+    float airMass=1.f/max(0.08f,d.y+0.14f);
+    float3 betaR=float3(0.0058,0.0135,0.0331);
+    float betaM=0.004f+0.014f*f.atmosphere.x+0.012f*f.weather.y;
+    float3 rayleigh=betaR*8.f, aerosol=float3(betaM*1.2f);
+    float3 total=rayleigh+aerosol;
+    float3 scattered=1-exp(-airMass*total);
+    float rp=3*(1+mu*mu)/(16*pi);
+    float3 source=(rp*rayleigh+phaseHG(mu,0.74f)*aerosol)/total;
+    float3 multi=scattered*(0.32f+0.28f*scattered);
+    float3 color=scattered*source*sunlight(f)*3.3f+multi*f.sky.w;
+    color+=float3(0.009,0.018,0.045)*(1-f.atmosphere.z);
+    color+=float3(0.9,0.29,0.09)*exp(-abs(f.solar.y)*13.f)*powr(saturate(1-d.y),5.f)*0.45f;
+    color=mix(color,float3(dot(color,float3(0.28,0.55,0.17))),f.weather.y*0.62f);
+    return color+f.weather.w*float3(0.6,0.76,1.1);
+}
+static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
+    float3 color=atmosphere(d,f);
+    if(!disc) return color*(1-0.35f*f.weather.x*step(0.5f,f.sky.x));
+    float radius=f.atmosphere.y;
+    float sm=length(d-f.solar.xyz)/radius;
+    float mm=length(d-f.moon.xyz)/radius;
+    float night=1-f.atmosphere.z;
+    if(d.y>-0.03f) {
+        float3 stellar=d*420;
+        float star=hashCloud(floor(stellar));
+        color+=step(0.9986f,star)*(1-smoothstep(0.04f,0.49f,length(fract(stellar)-0.5f)))*night;
+        color+=float3(1,0.83,0.58)*10*(1-smoothstep(0.91f,1.06f,sm))*saturate(f.solar.y*18+0.25f);
+        if(mm<1.06f) {
+            float3 tangent=(d-f.moon.xyz)/radius;
+            float3 surface=normalize(tangent-f.moon.xyz*sqrt(saturate(1-dot(tangent,tangent))));
+            float phase=saturate(dot(surface,f.solar.xyz));
+            float maria=0.45f+0.4f*noise3(surface*4.f)+0.18f*noise3(surface*19.f);
+            float3 moon=maria*(phase+0.018f)*mix(float3(1.7,1.81,2),float3(0.29,0.055,0.018),f.moon.w);
+            float3 foreground=atmosphere(d,f)*(0.65f*f.atmosphere.z);
+            color=mix(color,moon+foreground,1-smoothstep(0.93f,1.05f,mm));
+        }
+    }
+    if(f.sky.x<0.5f || abs(d.y)<0.001f) return color;
+    float t0=(137-origin.y)/d.y, t1=(175-origin.y)/d.y;
+    float start=max(0.f,min(t0,t1)), end=min(1500.f,max(t0,t1));
+    if(end<=start) return color;
+    int samples=f.sky.x<1.5f ? 10 : 16;
+    float stepLength=(end-start)/float(samples);
+    float3 light=0;
+    float trans=1;
+    float phase=phaseHG(dot(d,f.sun.xyz),0.65f);
+    for(int i=0;i<samples && trans>0.012f;i++) {
+        float3 p=origin+d*(start+(i+0.5f)*stepLength);
+        float density=cloud(p,f,true);
+        if(density<0.005f) continue;
+        float selfTau=cloud(p+f.sun.xyz*5.f,f,false)+cloud(p+f.sun.xyz*13.f,f,false);
+        float sunTrans=exp(-selfTau*1.2f);
+        float extinction=1-exp(-density*stepLength*(f.sky.x<1.5f ? 0.9f : 0.117f));
+        float height=saturate((p.y-137)/38);
+        float3 indirect=float3(0.40,0.51,0.67)*(0.34f+height*0.66f)*f.sky.w;
+        float3 scattered=sunlight(f)*(phase*sunTrans+0.10f*sqrt(sunTrans));
+        light+=trans*extinction*(indirect+scattered+f.weather.w);
+        trans*=1-extinction;
+    }
+    return mix(light+trans*color,color,smoothstep(400.f,1500.f,start));
+}
+static inline float3 skyLight(float3 d,constant Frame &f,bool disc) {
+    return skyAt(f.eye.xyz,d,f,disc);
 }
 static inline float visibilityMap(float3 p,depth2d<float> shadow,constant Frame &f) {
     float4 q=f.lightClip*float4(p,1);
@@ -212,15 +307,27 @@ static inline float visibilityMap(float3 p,depth2d<float> shadow,constant Frame 
 }
 static inline float atmosphericLoss(Hit h,constant Frame &f) {
     float amount=smoothstep(f.medium.w*0.63,f.medium.w,h.t);
-    return f.sky.y>0 ? max(amount,1-exp(-h.t*0.009f)) : amount;
+    float density=0.0008f+0.005f*f.sky.y+0.026f*f.atmosphere.x;
+    return max(amount,1-exp(-h.t*density));
 }
-static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<float> shadow) {
+static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<float> shadow,Atlas atlas) {
     float3 air=skyLight(d,f,false);
     float amount=atmosphericLoss(h,f);
     if(f.sky.y>0) {
-        float inscatter=0;
-        for(int i=0;i<6;i++) inscatter+=visibilityMap(f.eye.xyz+d*h.t*(i+0.5)/6,shadow,f)/6;
-        air+=inscatter*sunlight(f)*powr(saturate(dot(d,f.sun.xyz)),8.f)*0.14;
+        float3 scatter=0;
+        float phase=phaseHG(dot(d,f.sun.xyz),0.58f);
+        for(int i=0;i<6;i++) {
+            float3 p=f.eye.xyz+d*h.t*(i+0.5f)/6.f;
+            scatter+=visibilityMap(p,shadow,f)*incoming(p,f)*phase;
+            for(uint k=0;k<min(uint(f.lamp.x),4u);k++) {
+                Emitter e=atlas.lights[k];
+                float3 delta=p-e.center.xyz;
+                float r2=max(0.04f,dot(delta,delta));
+                float cone=coneFactor(e,delta*rsqrt(r2));
+                scatter+=decodeSRGB(e.color.rgb)*(e.center.w*cone/(1+r2));
+            }
+        }
+        air+=scatter/6.f;
     }
     float3 edge=abs(h.p-f.target.xyz-0.5);
     if(all(edge<=0.502) && int(edge.x>0.472)+int(edge.y>0.472)+int(edge.z>0.472)>=2) c+=0.43;

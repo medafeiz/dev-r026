@@ -21,11 +21,11 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
     float3 p=reconstruct(uv,depth.read(tid),f);
     float3 d=normalize(p-f.eye.xyz);
     Hit h={p,uint(codes.read(tid).r),length(p-f.eye.xyz)};
-    float3 c=skyLight(d,f,true);
+    float3 c=0;
     if(h.code) {
         Atlas atlas={tex,smp,lights,faces};
         Surface s=material(h,-d,atlas,f);
-        c=brdf(s,-d,f.sun.xyz)*sunlight(f)*visibilityMap(p,shadow,f)+s.color*s.glow;
+        c=brdf(s,-d,f.sun.xyz)*incoming(p,f)*visibilityMap(p,shadow,f)+s.color*s.glow;
         c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
         for(uint i=0;i<min(4u,uint(f.lamp.x));i++) {
             float3 wi=0; float reach=0;
@@ -37,8 +37,8 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
             c+=fresnel(f0(s),dot(s.n,-d))*skyLight(reflected,f,false)*s.metalness*(1-s.rough*0.55);
         }
         if(clearBlock(s.id)) c+=s.color*0.24;
-        c=finish(c,h,d,f,shadow);
-    } else c=haze(c,uint(f.medium.z),18);
+        c=finish(c,h,d,f,shadow,atlas);
+    } else c=haze(skyLight(d,f,true),uint(f.medium.z),18);
     raw.write(float4(c,1),tid);
 }
 
@@ -194,6 +194,24 @@ kernel void postprocess(constant Frame &f [[buffer(0)]],Input filtered [[texture
         }
     }
     c=(c/w+glow*(0.028*f.post.x))*f.grading.y;
+    if(f.weather.y>0.01f && f.medium.z!=10 && f.lamp.y>0) {
+        // Three depth-tested curtains of wind-driven rain in view space.
+        float drops=0;
+        for(int layer=0;layer<3;layer++) {
+            float depth=2.f+4.f*layer;
+            if(base.w<depth) continue;
+            float2 cell=uv*float2(82+layer*29,9+layer*6);
+            cell.y-=f.sky.z*(16+layer*4);
+            cell.x+=cell.y*0.13f;
+            float3 grid=float3(floor(cell),float(layer));
+            float rndCell=hashCloud(grid);
+            float2 rel=fract(cell);
+            float x=abs(rel.x-0.1f-0.8f*hashCloud(grid+47));
+            float streak=(1-smoothstep(0.02f,0.09f,x))*smoothstep(0.6f,0.91f,rel.y);
+            drops+=step(1.f-f.weather.y*0.36f,rndCell)*streak;
+        }
+        c+=drops*float3(0.25,0.32,0.41)*(0.12f+f.sky.w);
+    }
     float3 curve=f.grading.z==0 ? (c*(2.51*c+0.03))/(c*(2.43*c+0.59)+0.14) :
                  f.grading.z==1 ? c/(1+c) : 1-exp(-c);
     c=curve+max(c-1,0.f)*0.18*(f.grading.w-1);

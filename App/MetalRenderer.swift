@@ -168,6 +168,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let light = bodies.key, lux = bodies.radiance
         let daylight = bodies.day*(1-0.96*bodies.solarCover)
         let haze = max(climate.fog,climate.rain*0.44)
+        let exposed = climate.rain>0.01 && world.chunks[tile(cell(camera))]?.openSky(cell(camera)) == true
         let x = 1/tan(o.fov*Float.pi/360), y = x*w/h, z: Float = 480/(0.05-480)
         let offsets: [SIMD2<Float>] = [[0,-0.167],[-0.25,0.167],[0.25,-0.389],[-0.375,-0.056],
                                       [0.125,0.278],[-0.125,-0.278],[0.375,0.056],[-0.438,0.389]]
@@ -199,7 +200,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
             jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation,
-            lamp:V4(Float(world.lights.count),0,0,0),
+            lamp:V4(Float(world.lights.count),flag(exposed),0,0),
             solar:V4(bodies.solar,bodies.solarCover),moon:V4(bodies.moon,bodies.lunarCover),
             weather:V4(climate.coverage,climate.rain,climate.wetness,climate.flash),
             atmosphere:V4(haze,climate.visibleDiameter*Float.pi/360,bodies.day,state.time))
