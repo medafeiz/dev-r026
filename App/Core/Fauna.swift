@@ -16,6 +16,7 @@ enum Species: String, CaseIterable, Codable {
 }
 
 struct Animal: Codable {
+    var trackingID: UUID? = UUID()
     var kind: Species
     var position: V3
     var yaw: Float
@@ -38,6 +39,14 @@ struct Fauna: Codable {
     private var step: UInt32 = 0
     private var spawnAttempt: UInt32 = 0
     var valid: Bool { animals.count<=Self.capacity && animals.allSatisfy(\.valid) }
+    mutating func restoreIdentities() {
+        var ids = Set<UUID>()
+        for i in animals.indices {
+            if let id = animals[i].trackingID,ids.insert(id).inserted { continue }
+            let id = UUID()
+            animals[i].trackingID = id; ids.insert(id)
+        }
+    }
 
     mutating func tick(_ player: V3,terrain: Terrain,radius: Float = 48,read: (Cell)->Block) {
         step &+= 1
@@ -131,6 +140,7 @@ struct Fauna: Codable {
         animals[i].cooldown = 90; animals[j].cooldown = 90
         animals[i].eating = 2; animals[j].eating = 2
         var baby = animals[i]
+        baby.trackingID = UUID()
         baby.raised = true; baby.juvenile = 120
         baby.yaw += 1.8
         animals.append(baby)

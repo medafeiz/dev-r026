@@ -297,6 +297,20 @@ herd.animals = [mother,mate]
 life.add(.wheat,2)
 precondition(herd.breed(near:V3(1,57,4),life:&life))
 precondition(herd.animals.count==3 && herd.animals[2].raised && !herd.breed(near:mother.position,life:&life))
+precondition(herd.animals[2].trackingID != mother.trackingID)
+var oldPose = ActorMesh(), newPose = ActorMesh()
+oldPose.animal(mother,time:1,detailed:true)
+oldPose.animal(mate,time:1,detailed:true)
+newPose.animal(mate,time:2,detailed:false)
+newPose.animal(mother,time:2,detailed:true)
+let matchedPose = newPose.ranges.matching(oldPose.ranges)
+precondition(matchedPose.count==1 && matchedPose[0].current.lowerBound>0 && matchedPose[0].old.lowerBound==0)
+var priorHerd = herd
+priorHerd.animals[1].trackingID = mother.trackingID
+priorHerd.animals[2].trackingID = nil
+priorHerd.restoreIdentities()
+precondition(Set(priorHerd.animals.compactMap(\.trackingID)).count==3)
+print("PASS moving actor identity migration, reordered ranges and topology rejection")
 peaceful.fauna = herd
 try archive.write(peaceful)
 precondition(archive.load(peaceful.id)?.fauna?.animals.last?.juvenile == 120)

@@ -228,6 +228,7 @@ final class World {
     }
     init(_ state: Save) {
         save = state
+        save.fauna?.restoreIdentities()
         if save.climate == nil { save.climate = Climate() }
         pose.yaw = state.player.yaw
         queued = Set(state.flow)

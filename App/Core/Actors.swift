@@ -1,10 +1,25 @@
 import Foundation
 import simd
 
+struct ActorRanges {
+    enum Key: Hashable { case explorer, animal(UUID) }
+    private var ranges: [Key:Range<Int>] = [:]
+    mutating func record(_ key: Key,_ range: Range<Int>) { ranges[key] = range }
+    // A topology change (for example removing small features at distance)
+    // must never pair unrelated vertices, even if the total mesh size matches.
+    func matching(_ previous: ActorRanges) -> [(current:Range<Int>,old:Range<Int>)] {
+        ranges.compactMap { key,now in
+            guard let old = previous.ranges[key],old.count==now.count else { return nil }
+            return (now,old)
+        }
+    }
+}
+
 /// Articulated cuboids are expanded once into the same triangle stream used
 /// by the depth, material, shadow and ray passes.
 struct ActorMesh {
     var vertices = [V4]()
+    private(set) var ranges = ActorRanges()
     private var origin = V3.zero, yaw: Float = 0, scale: Float = 1
 
     private mutating func part(_ center: V3,_ span: V3,_ paint: Block,
@@ -37,6 +52,8 @@ struct ActorMesh {
     }
 
     mutating func explorer(_ player: Player,_ pose: AvatarPose,time: Float) {
+        let first = vertices.count
+        defer { ranges.record(.explorer,first..<vertices.count) }
         origin = player.position; yaw = pose.yaw; scale = 1
         let stride = sin(pose.phase)*pose.drive
         let crouch = pose.crouch
@@ -69,6 +86,10 @@ struct ActorMesh {
     }
 
     mutating func animal(_ a: Animal,time: Float,detailed: Bool) {
+        let first = vertices.count
+        defer {
+            if let id = a.trackingID { ranges.record(.animal(id),first..<vertices.count) }
+        }
         origin = a.position; yaw = a.yaw; scale = a.kind.scale*(a.juvenile>0 ? 0.6 : 1)
         let swing = a.walking ? sin(a.step) : 0
         if a.kind == .rabbit { origin.y += max(0,swing)*0.12 }

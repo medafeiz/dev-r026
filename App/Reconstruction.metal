@@ -12,6 +12,20 @@ fragment void shadowCoverage(Varying v [[stage_in]],texture2d_array<float> tex [
     if(!covered(uint(v.code),v.world,tex,faces)) discard_fragment();
 }
 
+struct PoseMotion {
+    float4 position [[position]];
+    float4 previous;
+    float2 jitter [[flat]];
+};
+vertex PoseMotion motionVertex(uint i [[vertex_id]],device const float4 *current [[buffer(0)]],
+                               device const float4 *old [[buffer(1)]],constant Frame &f [[buffer(2)]]) {
+    return {f.clip*float4(current[i].xyz,1),f.lastClip*float4(old[i].xyz,1),f.jitter.zw-f.jitter.xy};
+}
+fragment float2 motionColor(PoseMotion v [[stage_in]],constant float2 &size [[buffer(0)]]) {
+    if(v.previous.w<=0.001) discard_fragment();
+    return clamp(project(v.previous)*size-v.position.xy+v.jitter,-8192.f,8192.f);
+}
+
 kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights [[buffer(3)]],texture2d_array<float> tex [[texture(0)]],
                        constant uint *faces [[buffer(4)]],
                        depth2d<float> depth [[texture(1)]],texture2d<float,access::read> codes [[texture(2)]],

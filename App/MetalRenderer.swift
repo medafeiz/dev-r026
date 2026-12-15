@@ -39,7 +39,8 @@ private final class Pipelines {
         let tick = Int(now*10)
         if tick != lastTick { slices = layout.slices(tick); lastTick = tick }
     }
-    let depth: MTLDepthStencilState
+    let depth, sameDepth: MTLDepthStencilState
+    let actorMotion: MTLRenderPipelineState
     let surface, shadow, display, outline: MTLRenderPipelineState
     let raster, resolve, post, guides: MTLComputePipelineState
     let rt, photons: MTLComputePipelineState?
@@ -74,6 +75,7 @@ private final class Pipelines {
         shadow = try render("surfaceVertex","shadowCoverage",.invalid)
         display = try render("screenVertex","displayColor",.rgba16Float)
         outline = try render("outlineVertex","outlineColor",.rgba16Float)
+        actorMotion = try render("motionVertex","motionColor",.rg16Float)
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
         rt = capable ? try? kernel("transport") : nil
@@ -82,6 +84,8 @@ private final class Pipelines {
         let z = MTLDepthStencilDescriptor()
         z.depthCompareFunction = .less; z.isDepthWriteEnabled = true
         depth = try checked(device.makeDepthStencilState(descriptor:z))
+        z.depthCompareFunction = .equal; z.isDepthWriteEnabled = false
+        sameDepth = try checked(device.makeDepthStencilState(descriptor:z))
         sampled = o
         sampler = try Self.makeSampler(device,o)
         #if targetEnvironment(simulator)
@@ -281,6 +285,28 @@ final class Renderer: NSObject, MTKViewDelegate {
                 [p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec,t.modulation],ray:o.rt)
         try run(p.resolve,[nil,t.depth,t.codes,nil,t.raw,t.gi,t.spec,t.history[1-i],t.guides[1-i],
                            t.history[i],t.guides[i],t.motion,t.local])
+        // Resolve has already supplied camera motion for all pixels. Replace
+        // only visible moving actor pixels, using their last rendered pose.
+        let needsVelocity = t.generated != nil || t.jittered || o.motion
+        try p.geometry.actorMotion(reset:f.params.z>0 || !needsVelocity) { current,old,ranges in
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = t.motion
+            pass.colorAttachments[0].loadAction = .load; pass.colorAttachments[0].storeAction = .store
+            pass.depthAttachment.texture = t.depth
+            pass.depthAttachment.loadAction = .load; pass.depthAttachment.storeAction = .store
+            let e = try checked(cb.makeRenderCommandEncoder(descriptor:pass))
+            e.setRenderPipelineState(p.actorMotion)
+            e.setDepthStencilState(p.sameDepth)
+            e.setVertexBytes(&f,length:MemoryLayout<Frame>.stride,index:2)
+            var size = SIMD2<Float>(Float(t.size.width),Float(t.size.height))
+            e.setFragmentBytes(&size,length:8,index:0)
+            for pair in ranges {
+                e.setVertexBuffer(current,offset:pair.current.lowerBound*16,index:0)
+                e.setVertexBuffer(old,offset:pair.old.lowerBound*16,index:1)
+                e.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:pair.current.count)
+            }
+            e.endEncoding()
+        }
         // Resolve consumed raw lighting. Reuse that allocation for MetalFX input.
         let dest = t.size.mode != .off ? t.raw : t.output[i%t.output.count]
         try run(p.post,[t.history[i],t.guides[i],t.motion,dest,t.local,t.modulation])

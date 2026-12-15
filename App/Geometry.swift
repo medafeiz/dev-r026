@@ -36,6 +36,8 @@ final class Geometry {
     private(set) var proxyCount = 0
     private(set) var fillingAcceleration = false
     private var actorTime = -1.0
+    private var ranges = ActorRanges(), lastRanges = ActorRanges()
+    private var lastActors: MTLBuffer?
     private var showedPlayer = false
     var meshes: [Tile:Batch] = [:]
     var invalid = true
@@ -115,7 +117,15 @@ final class Geometry {
         }
         guard !model.vertices.isEmpty || meshes[actors] != nil else { return }
         meshes[actors] = model.vertices.isEmpty ? nil : try Batch(device,model.vertices)
+        ranges = model.ranges
         invalid = true
+    }
+    func actorMotion(reset: Bool,draw: (MTLBuffer,MTLBuffer,[(current:Range<Int>,old:Range<Int>)]) throws -> Void) rethrows {
+        let current = meshes[actors]?.vertices
+        defer { lastActors = current; lastRanges = ranges }
+        guard !reset, let current,let lastActors,current !== lastActors else { return }
+        let pairs = ranges.matching(lastRanges)
+        if !pairs.isEmpty { try draw(current,lastActors,pairs) }
     }
     func ingest(_ world: World) -> Bool {
         if !world.ready.isEmpty {
