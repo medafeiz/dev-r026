@@ -44,7 +44,7 @@ jobs:
           xcodebuild -list -project MedalightRT.xcodeproj
           xcodebuild -project MedalightRT.xcodeproj -scheme MedalightRT \
             -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DerivedData ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath build/DerivedData ARCHS=arm64 ONLY_ACTIVE_ARCH=NO TARGETED_DEVICE_FAMILY=1 \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log
       - name: Validate unsigned device package
@@ -59,8 +59,9 @@ jobs:
         id: phone
         timeout-minutes: 15
         run: bash Scripts/smoke.sh
+      # Suspended by owner. See DEFERRED_PLATFORMS.md before restoring either step.
       - name: Compile shared engine for arm64 Mac Catalyst
-        if: "!cancelled() && steps.device.outcome == 'success'"
+        if: ${{ false }}
         timeout-minutes: 8
         run: |
           set -eo pipefail
@@ -74,7 +75,7 @@ jobs:
           xcrun vtool -show-build "$root/MacOS/MedalightRT" | tee -a catalyst.log
           grep -q MACCATALYST catalyst.log
       - name: iPad simulator raster and settings checks
-        if: "!cancelled() && steps.phone.outcome == 'success'"
+        if: ${{ false }}
         timeout-minutes: 15
         run: bash Scripts/smoke.sh iPad
       - uses: actions/upload-artifact@v7

@@ -22,7 +22,7 @@ trap 'xcrun simctl shutdown "$phone" || true' EXIT
 if [[ "$family" == iPhone ]]; then
   xcodebuild -quiet -project MedalightRT.xcodeproj -scheme MedalightRT \
     -configuration Release -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-    -derivedDataPath build/Sim EXCLUDED_SOURCE_FILE_NAMES=Transport.metal \
+    -derivedDataPath build/Sim TARGETED_DEVICE_FAMILY=1 EXCLUDED_SOURCE_FILE_NAMES=Transport.metal \
     CODE_SIGNING_ALLOWED=NO build
 else
   mkdir -p iPad
