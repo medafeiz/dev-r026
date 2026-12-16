@@ -285,6 +285,9 @@ for plant in [Block.flower,.grass,.leaves] {
     precondition(cut.mesh().contains { Int($0.w) == Int(Block.earth.rawValue)*8+2 })
 }
 print("PASS foliage geometry, surface behind cutouts and original alpha masks")
+// Raster layer tags reserve the high bit of the adjacent-medium field.
+precondition(Block.allCases.allSatisfy { !$0.medium || $0.rawValue<128 })
+print("PASS T04 adjacent medium IDs fit seven raster bits")
 var state = Save("Check",config)
 let p = Cell(0,57,5)
 state.edits[p] = .lamp

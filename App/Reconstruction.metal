@@ -2,7 +2,8 @@
 struct Varying { float4 position [[position]]; float code [[flat]]; float3 world; };
 vertex Varying surfaceVertex(uint i [[vertex_id]],device const float4 *v [[buffer(0)]],
                             constant float4x4 &matrix [[buffer(1)]]) {
-    return {matrix*float4(v[i].xyz,1),v[i].w,v[i].xyz};
+    float4 vertexData=v[i];
+    return {matrix*float4(vertexData.xyz,1),float(layerCode(uint(vertexData.w),vertexData.xyz)),vertexData.xyz};
 }
 fragment float surfaceCode(Varying v [[stage_in]],texture2d_array<float> tex [[texture(0)]],constant uint *faces [[buffer(4)]],
                            constant float4 &wind [[buffer(5)]]) {
@@ -165,6 +166,17 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
                          effectMask(float3(1),0.6f,0.5f,false),
                          effectMask(float3(0),0.5f,0.5f,false),
                          effectMask(float3(1),0.2f,0.5f,false));
+    uint materialCode=(38u<<3u)|4u|(10u<<11u);
+    float3 face=float3(float(tid),0,-32);
+    uint nearCode=layerCode(materialCode,face);
+    uint farCode=layerCode(materialCode,face-float3(0,0,1));
+    uint sideCode=layerCode(materialCode,face+float3(1,1,0));
+    uint actor=materialCode|524288u|(tid<<20u);
+    float2 key=historyKey(actor);
+    counts[64+tid]=uint4(!sameLayer(nearCode,0.9985415f,farCode,0.9985889f),
+                         sameLayer(nearCode,0.9985415f,sideCode,0.9985889f),
+                         ((farCode>>11u)&127u)==10u && any(historyKey(nearCode)!=historyKey(farCode)),
+                         layerCode(actor,face)==actor && all(float2(half2(key))==key));
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),
@@ -223,7 +235,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float2 velocity=prev.w>0.001 ? pixelMotion(last,float2(tid)+0.5f,size,f.jitter.zw-f.jitter.xy) : float2(0);
     motion.write(float4(velocity,0,0),tid);
     float dist=length(p-f.eye.xyz);
-    float2 key=float2(code&2047u,code>>11u);
+    float2 key=historyKey(code);
 
     // Direct, transmission, sky and glossy radiance stay on the current frame.
     float4 lighting=raw.read(tid);
@@ -335,7 +347,7 @@ kernel void measureReceiver(constant Frame &f [[buffer(0)]],device float4 *out [
     if(h.w<=0 || any(uv<0) || any(uv>=1)) return;
     uint2 pixel=uint2(uv*float2(history.get_width(),history.get_height()));
     float4 meta=guides.read(pixel);
-    if((uint(meta.x)>>3u)!=38u || abs(meta.w-distance(receiver,f.eye.xyz))>0.08f) return;
+    if(meta.x<0 || (uint(meta.x)>>3u)!=38u || abs(meta.w-distance(receiver,f.eye.xyz))>0.08f) return;
     float4 sampleGI=history.read(pixel);
     float3 modulation=albedo.read(pixel).rgb;
     int2 high=int2(history.get_width(),history.get_height())-1;
@@ -351,7 +363,7 @@ kernel void postprocess(constant Frame &f [[buffer(0)]],Input filtered [[texture
     float2 uv=(float2(tid)+0.5)/float2(high+1);
     float4 base=guide.read(tid);
     float3 c=direct.read(tid).rgb;
-    if(f.gi.x>0 && any(base.xy>0)) {
+    if(f.gi.x>0 && any(base.xy!=0)) {
         float3 albedo=modulation.read(tid).rgb;
         if(peak(albedo)>0) c+=albedo*smoothGI(filtered,guide,tid,high,base);
     }

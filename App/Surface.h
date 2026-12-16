@@ -33,6 +33,24 @@ static inline uint2 sampleOwner(float4 config,uint2 tid,uint frame) {
 static inline int sampleBudget(float4 config,uint2 tid,uint frame) {
     return config.x>0 && all(sampleOwner(config,tid,frame)==tid) ? int(max(1.f,config.y)) : 0;
 }
+// Static voxel faces have a constant coordinate along their normal. Keep its
+// two low bits in unused raster fields (18 and 23). This separates adjacent
+// terraces even when their depth difference falls inside the sparse gate.
+// Actors and instruments already use these fields for their packed normals.
+static inline uint layerCode(uint code,float3 point) {
+    if(code==0 || (code&524288u)!=0) return code;
+    uint axis=(code&7u)/2u;
+    uint plane=uint(int(floor(point[axis])));
+    return code|((plane&1u)<<18u)|((plane&2u)<<22u);
+}
+// Store 24 bits exactly in two signed half-float integers. Use -1 for
+// a signed zero payload so the high flags cannot disappear on comparison.
+static inline float2 historyKey(uint code) {
+    float2 v=float2(code&2047u,(code>>11u)&2047u);
+    if(code&4194304u) v.x=-1-v.x;
+    if(code&8388608u) v.y=-1-v.y;
+    return v;
+}
 static inline bool sameLayer(uint code,float z,uint other,float oz) {
     return code==other && abs(z-oz)<=max(0.000015f,(1-z)*0.065f);
 }
@@ -134,7 +152,8 @@ static inline float3 normalFor(uint code) {
     n[(code&7u)/2u]=(code&1u) ? -1.f : 1.f;
     return n;
 }
-// Face (3 bits), material (8), outside medium (8), dynamic flag (19), biome (20...21).
+// Face (3 bits), material (8), outside medium (7), plane (18,23),
+// dynamic flag (19), biome (20...21), horizon (22).
 static inline bool clearBlock(uint m) { return (m>=10 && m<=12) || (m>=20 && m<=35) || (m>=66 && m<=70); }
 static inline float2 surfaceUV(float3 p,float3 axis) {
     return float2(abs(axis.x)>0 ? p.z : p.x,abs(axis.y)>0 ? p.z : -p.y);
@@ -248,7 +267,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
             }
         }
     }
-    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,glow,opacity,id,shaped ? 0u : (h.code>>11u)&255u};
+    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,glow,opacity,id,shaped ? 0u : (h.code>>11u)&127u};
 }
 static inline float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
 static inline float3 f0(Surface s) {

@@ -181,7 +181,7 @@ private final class Pipelines {
         #if targetEnvironment(simulator)
         if CommandLine.arguments.contains("--observatory") {
             let test = try kernel("verifySampling")
-            let output = try checked(device.makeBuffer(length:64*16,options:.storageModeShared))
+            let output = try checked(device.makeBuffer(length:80*16,options:.storageModeShared))
             let plant = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let velocities = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let current = SIMD2<Float>(0.25,-0.389), prior = SIMD2<Float>(-0.25,0.167)
@@ -200,7 +200,7 @@ private final class Pipelines {
             encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
             encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
-            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:64)
+            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:80)
             let wind = plant.contents().bindMemory(to:V4.self,capacity:16)
             let motion = velocities.contents().bindMemory(to:V4.self,capacity:16)
             var moving = false
@@ -217,6 +217,9 @@ private final class Pipelines {
                     throw RenderFailure("Sparse sampling or surface rejection mismatch")
                 }
                 let ggx = counts[x+32]
+                guard counts[x+64] == SIMD4<UInt32>(repeating:1) else {
+                    throw RenderFailure("Voxel plane or packed normal mismatch")
+                }
                 guard counts[x+48] == SIMD4<UInt32>(0,1,2,3) else {
                     throw RenderFailure("Diffuse and reflection eligibility mismatch")
                 }
@@ -390,6 +393,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         self.game.record("T11 Metal sample budgets passed · center 4 · edge 2 · minimum 1 · disabled 0")
                         self.game.record("T04 Metal sample positions and depth rejection passed")
                         self.game.record("T04 Metal diffuse quarter-rate sequence covered all 16 cells")
+                        self.game.record("T04 Metal adjacent terraces rejected and coplanar samples retained")
                         self.game.record("T04 Metal history passed translation, local edit, disocclusion, material, cut and current reflection checks")
                         self.game.record("T06 Metal GGX visibility and integrated energy passed")
                         self.game.record("T06 Metal rough cutoff and internal reflection masks passed")
