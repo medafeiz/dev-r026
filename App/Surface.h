@@ -441,6 +441,12 @@ static inline float visibilityMap(float3 p,depth2d<float> shadow,constant Frame 
     constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
     return shadow.sample_compare(cmp,uv,q.z-0.001,level(0));
 }
+static inline float3 mappedSun(Surface s,float3 wo,depth2d<float> shadow,constant Frame &f) {
+    if(dot(s.n,f.sun.xyz)<=0) return 0;
+    float visible=visibilityMap(s.p,shadow,f);
+    if(visible<=0) return 0;
+    return brdf(s,wo,f.sun.xyz)*incoming(s.p,f)*visible;
+}
 static inline float atmosphericLoss(Hit h,constant Frame &f) {
     float amount=smoothstep(f.medium.w*0.63,f.medium.w,h.t);
     float density=0.0008f+0.005f*f.sky.y+0.026f*f.atmosphere.x;
@@ -454,7 +460,8 @@ static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<fl
         float phase=phaseHG(dot(d,f.sun.xyz),0.58f);
         for(int i=0;i<6;i++) {
             float3 p=f.eye.xyz+d*h.t*(i+0.5f)/6.f;
-            scatter+=visibilityMap(p,shadow,f)*incoming(p,f)*phase;
+            float visible=visibilityMap(p,shadow,f);
+            if(visible>0) scatter+=visible*incoming(p,f)*phase;
             for(uint k=0;k<min(uint(f.lamp.x),4u);k++) {
                 Emitter e=atlas.lights[k];
                 float3 delta=p-e.center.xyz;

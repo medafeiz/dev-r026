@@ -32,9 +32,10 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f,flo
     for(int i=0;i<8 && remaining>0.004;i++) {
         Hit h=trace(scene,atlas,p,d,remaining);
         if(!h.code) return result*exp(-absorption(inside)*remaining);
-        if(f.effects.w==0) return 0;
+        // trace() has already rejected holes in cutout foliage. Only media
+        // can transmit light, so an opaque blocker needs no material fetch.
+        if(f.effects.w==0 || !clearBlock((h.code>>3u)&255u)) return 0;
         Surface s=material(h,-d,atlas,f);
-        if(!clearBlock(s.id) && s.opacity>0.99) return 0;
         result*=exp(-absorption(inside)*h.t);
         result*=mix(float3(1),s.color,0.35f)*(1-s.opacity);
         inside=dot(s.axis,d)<0 ? s.id : s.outside;
@@ -73,7 +74,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         c+=samplePower*(total/chosen);
     }
     if(f.effects.x==0) {
-        return c+brdf(s,wo,f.sun.xyz)*incoming(s.p,f)*visibilityMap(s.p,shadow,f);
+        return c+mappedSun(s,wo,shadow,f);
     }
     int count=primary ? int(f.effects.x) : 1;
     float3 sum=0;

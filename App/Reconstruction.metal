@@ -43,7 +43,7 @@ fragment float2 motionColor(PoseMotion v [[stage_in]],constant float2 &size [[bu
 }
 
 static inline float3 rasterShade(Surface s,float3 d,constant Frame &f,depth2d<float> shadow,Atlas atlas) {
-    float3 c=brdf(s,-d,f.sun.xyz)*incoming(s.p,f)*visibilityMap(s.p,shadow,f)+s.color*s.glow;
+    float3 c=mappedSun(s,-d,shadow,f)+s.color*s.glow;
     c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
     for(uint i=0;i<min(4u,uint(f.lamp.x));i++) {
         float3 wi=0; float reach=0;
@@ -177,6 +177,13 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
                          sameLayer(nearCode,0.9985415f,sideCode,0.9985889f),
                          ((farCode>>11u)&127u)==10u && any(historyKey(nearCode)!=historyKey(farCode)),
                          layerCode(actor,face)==actor && all(float2(half2(key))==key));
+    uint media=0, cutouts=0;
+    for(uint bit=0;bit<16;bit++) {
+        uint id=tid*16+bit;
+        if(clearBlock(id)) media|=1u<<bit;
+        if(foliage(id)) cutouts|=1u<<bit;
+    }
+    counts[80+tid]=uint4(media,cutouts,0,0);
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),

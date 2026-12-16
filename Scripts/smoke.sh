@@ -67,6 +67,7 @@ grep -Fq 'T04 Metal adjacent terraces rejected and coplanar samples retained' si
 grep -Fq 'T04 Metal history passed translation, local edit, disocclusion, material, cut and current reflection checks' simulator.log
 grep -Fq 'T06 Metal GGX visibility and integrated energy passed' simulator.log
 grep -Fq 'T06 Metal rough cutoff and internal reflection masks passed' simulator.log
+grep -Fq 'T06 Metal shadow media and cutouts matched every block' simulator.log
 grep -Fq 'T07 Metal motion pixel scale, direction and jitter passed' simulator.log
 grep -Fq 'T12 Metal wind passed' simulator.log
 cp "$data"/Documents/Medalight-*.png photo.png
