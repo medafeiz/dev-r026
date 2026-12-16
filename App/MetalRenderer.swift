@@ -131,6 +131,8 @@ private final class Pipelines {
     let map: MTLBuffer
     #if !targetEnvironment(simulator)
     private(set) var measurement: DiffuseMeasurement?
+    #else
+    private(set) var historyReport = ""
     #endif
     private(set) var sampler: MTLSamplerState
     private var sampled: Options
@@ -240,7 +242,7 @@ private final class Pipelines {
                 if abs(v.y-wind[0].y)>0.04 { moving = true }
             }
             guard moving else { throw RenderFailure("No vegetation movement") }
-            try checkHistory(device,queue,resolve,try kernel("inspectHistory"))
+            historyReport = try checkHistory(device,queue,resolve,try kernel("inspectHistory"))
         }
         #endif
     }
@@ -263,7 +265,7 @@ private final class Pipelines {
 /// Feed controlled illumination into the real reconstruction kernel. No ray
 /// tracing or interpolation is used to create these synthetic inputs.
 private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
-                          _ resolve: MTLComputePipelineState,_ inspect: MTLComputePipelineState) throws {
+                          _ resolve: MTLComputePipelineState,_ inspect: MTLComputePipelineState) throws -> String {
     let w = 32, h = 8
     let z = try targetTexture(device,.depth32Float,w,h)
     let codes = try targetTexture(device,.r32Float,w,h)
@@ -271,27 +273,35 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
     let layers = try (0..<8).map { _ in try targetTexture(device,.rgba16Float,w,h) }
     let raw = layers[0], gi = layers[1], spec = layers[2], direct = layers[3]
     let history = [layers[4],layers[5]], guide = [layers[6],layers[7]]
-    let count = 7
+    let cases = 7, panLength = 16
+    let count = cases+panLength
+    func signal(_ step: Int) -> Double { step%2==0 ? 0.21875 : 0.28125 }
     let output = try checked(device.makeBuffer(length:w*count*16,options:.storageModeShared))
     let cmd = try checked(queue.makeCommandBuffer())
     let proj = projection(Float(w),Float(h),90,.zero)
     let row = MTLSize(width:w,height:1,depth:1)
     // Seed, translate, edit, change depth, replace material, cut, no diffuse.
     for test in 0..<count {
-        let first = test==0
-        let eye = V3(first ? 0 : 1,0,0)
+        // The independent cases all read the seed. Then track the same
+        // point for 16 frames using the actual two alternating history sets.
+        let step = test-cases
+        let first = test==0 || step==0
+        let eye = V3(step>=0 ? Float(step) : (first ? 0 : 1),0,0)
+        let oldEye = V3(Float(max(0,step-1)),0,0)
+        let last = proj*viewMatrix(oldEye,V3(0,0,-1))
         let clip = proj*viewMatrix(eye,V3(0,0,-1))
         let point = proj*V4(0,0,test==3 ? -12 : -16,1)
         let pass = MTLRenderPassDescriptor()
         pass.depthAttachment.texture = z
         pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = .store
         pass.depthAttachment.clearDepth = Double(point.z/point.w)
-        let level: Double = first ? 0.25 : 0.3125
+        let level: Double = step>=0 ? signal(step) : (first ? 0.25 : 0.3125)
+        let bright = first || (step>0 && step%2==0)
         let id = Int((test==4 ? Block.basalt : Block.chalk).rawValue)
         let fills = [MTLClearColorMake(Double(id*8+4),0,0,0),
                      MTLClearColorMake(0.125,0,0,test==6 ? 2 : 3),
                      MTLClearColorMake(level,level,level,1),
-                     MTLClearColorMake(first ? 0.75 : 0.375,0,0,1)]
+                     MTLClearColorMake(bright ? 0.75 : 0.375,0,0,1)]
         for (slot,texture) in [codes,raw,gi,spec].enumerated() {
             pass.colorAttachments[slot].texture = texture
             pass.colorAttachments[slot].loadAction = .clear
@@ -300,13 +310,13 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
         }
         let clear = try checked(cmd.makeRenderCommandEncoder(descriptor:pass))
         clear.endEncoding()
-        var frame = Frame(clip:clip,inverse:clip.inverse,last:proj,light:proj,
-            eye:V4(eye,0),sun:.zero,previous:.zero,params:V4(1,12,first || test==5 ? 1 : 0,0),
+        var frame = Frame(clip:clip,inverse:clip.inverse,last:last,light:proj,
+            eye:V4(eye,0),sun:.zero,previous:V4(oldEye,0),params:V4(Float(max(1,step)),12,first || test==5 ? 1 : 0,0),
             gi:V4(2,1,1,48),spec:V4(1,1,1,64),limits:.zero,effects:.zero,medium:.zero,sky:.zero,
             post:.zero,grading:.zero,target:.zero,jitter:.zero,
             edit:test==2 ? V4(0.5,-0.5,-16,1.6) : .zero,lamp:.zero,
             solar:.zero,moon:.zero,weather:.zero,atmosphere:.zero)
-        let i = first ? 0 : 1
+        let i = step>=0 ? step%2 : (first ? 0 : 1)
         let enc = try checked(cmd.makeComputeCommandEncoder())
         enc.setComputePipelineState(resolve)
         enc.setBytes(&frame,length:MemoryLayout<Frame>.stride,index:0)
@@ -326,7 +336,7 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
     cmd.commit(); cmd.waitUntilCompleted()
     guard cmd.status == .completed else { throw RenderFailure("Reconstruction command failed") }
     let values = output.contents().bindMemory(to:V4.self,capacity:w*count)
-    for test in 0..<count {
+    for test in 0..<cases {
         for x in 0..<w {
             let retained = (test==1 || (test==2 && abs(x-15)>1)) && x<w-1
             let level: Float = test==0 ? 0.25 : test==6 ? 0 : retained ? 0.28125 : 0.3125
@@ -339,6 +349,27 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
             }
         }
     }
+    var rawStats = TemporalVariance(), resultStats = TemporalVariance()
+    var expected = 0.0
+    for step in 0..<panLength {
+        let offset = (cases+step)*w
+        let v = values[offset+23-step]
+        let edge = values[offset+w-1]
+        let age = min(12,step+1)
+        expected += (signal(step)-expected)/Double(age)
+        let current: Float = step%2==0 ? 0.875 : 0.5
+        guard abs(Double(v.x)-expected)<0.001, abs(Double(v.w)-expected)<0.001,
+              abs(v.y-Float(age))<0.01, abs(v.z-current)<0.001,
+              edge.y==1, abs(Double(edge.x)-signal(step))<0.001 else {
+            throw RenderFailure("Moving history failed at step \(step), tracked \(v), leading edge \(edge)")
+        }
+        rawStats.add(signal(step))
+        resultStats.add(Double(v.w))
+    }
+    guard resultStats.count==panLength, resultStats.variance < rawStats.variance*0.1 else {
+        throw RenderFailure("Moving synthetic diffuse variance exceeded the test tolerance")
+    }
+    return "T04 Metal synthetic pan passed 16 frames · input variance \(rawStats.variance) · resolved variance \(resultStats.variance)"
 }
 #endif
 
@@ -403,6 +434,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         self.game.record("T04 Metal diffuse quarter-rate sequence covered all 16 cells")
                         self.game.record("T04 Metal adjacent terraces rejected and coplanar samples retained")
                         self.game.record("T04 Metal history passed translation, local edit, disocclusion, material, cut and current reflection checks")
+                        if let report = self.gpu?.historyReport { self.game.record(report) }
                         self.game.record("T06 Metal GGX visibility and integrated energy passed")
                         self.game.record("T06 Metal rough cutoff and internal reflection masks passed")
                         self.game.record("T06 Metal shadow media and cutouts matched every block")
