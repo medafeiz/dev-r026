@@ -229,6 +229,7 @@ private final class Pipelines {
                 if abs(v.y-wind[0].y)>0.04 { moving = true }
             }
             guard moving else { throw RenderFailure("No vegetation movement") }
+            try checkHistory(device,queue,resolve,try kernel("inspectHistory"))
         }
         #endif
     }
@@ -246,6 +247,89 @@ private final class Pipelines {
         return try checked(device.makeSamplerState(descriptor:sd))
     }
 }
+
+#if targetEnvironment(simulator)
+/// Feed controlled illumination into the real reconstruction kernel. No ray
+/// tracing or interpolation is used to create these synthetic inputs.
+private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
+                          _ resolve: MTLComputePipelineState,_ inspect: MTLComputePipelineState) throws {
+    let w = 32, h = 8
+    let z = try targetTexture(device,.depth32Float,w,h)
+    let codes = try targetTexture(device,.r32Float,w,h)
+    let motion = try targetTexture(device,.rg16Float,w,h)
+    let layers = try (0..<8).map { _ in try targetTexture(device,.rgba16Float,w,h) }
+    let raw = layers[0], gi = layers[1], spec = layers[2], direct = layers[3]
+    let history = [layers[4],layers[5]], guide = [layers[6],layers[7]]
+    let count = 7
+    let output = try checked(device.makeBuffer(length:w*count*16,options:.storageModeShared))
+    let cmd = try checked(queue.makeCommandBuffer())
+    let proj = projection(Float(w),Float(h),90,.zero)
+    let row = MTLSize(width:w,height:1,depth:1)
+    // Seed, translate, edit, change depth, replace material, cut, no diffuse.
+    for test in 0..<count {
+        let first = test==0
+        let eye = V3(first ? 0 : 1,0,0)
+        let clip = proj*viewMatrix(eye,V3(0,0,-1))
+        let point = proj*V4(0,0,test==3 ? -12 : -16,1)
+        let pass = MTLRenderPassDescriptor()
+        pass.depthAttachment.texture = z
+        pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = .store
+        pass.depthAttachment.clearDepth = Double(point.z/point.w)
+        let level: Double = first ? 0.25 : 0.3125
+        let id = Int((test==4 ? Block.basalt : Block.chalk).rawValue)
+        let fills = [MTLClearColorMake(Double(id*8+4),0,0,0),
+                     MTLClearColorMake(0.125,0,0,test==6 ? 2 : 3),
+                     MTLClearColorMake(level,level,level,1),
+                     MTLClearColorMake(first ? 0.75 : 0.375,0,0,1)]
+        for (slot,texture) in [codes,raw,gi,spec].enumerated() {
+            pass.colorAttachments[slot].texture = texture
+            pass.colorAttachments[slot].loadAction = .clear
+            pass.colorAttachments[slot].storeAction = .store
+            pass.colorAttachments[slot].clearColor = fills[slot]
+        }
+        let clear = try checked(cmd.makeRenderCommandEncoder(descriptor:pass))
+        clear.endEncoding()
+        var frame = Frame(clip:clip,inverse:clip.inverse,last:proj,light:proj,
+            eye:V4(eye,0),sun:.zero,previous:.zero,params:V4(1,12,first || test==5 ? 1 : 0,0),
+            gi:V4(2,1,1,48),spec:V4(1,1,1,64),limits:.zero,effects:.zero,medium:.zero,sky:.zero,
+            post:.zero,grading:.zero,target:.zero,jitter:.zero,
+            edit:test==2 ? V4(0.5,-0.5,-16,1.6) : .zero,lamp:.zero,
+            solar:.zero,moon:.zero,weather:.zero,atmosphere:.zero)
+        let i = first ? 0 : 1
+        let enc = try checked(cmd.makeComputeCommandEncoder())
+        enc.setComputePipelineState(resolve)
+        enc.setBytes(&frame,length:MemoryLayout<Frame>.stride,index:0)
+        let textures: [MTLTexture?] = [nil,z,codes,nil,raw,gi,spec,history[1-i],guide[1-i],
+                                      history[i],guide[i],motion,direct]
+        for (slot,texture) in textures.enumerated() { enc.setTexture(texture,index:slot) }
+        enc.dispatchThreads(MTLSize(width:w,height:h,depth:1),threadsPerThreadgroup:row)
+        enc.endEncoding()
+        let probe = try checked(cmd.makeComputeCommandEncoder())
+        probe.setComputePipelineState(inspect)
+        probe.setBuffer(output,offset:test*w*16,index:0)
+        probe.setTexture(history[i],index:0); probe.setTexture(guide[i],index:1)
+        probe.setTexture(direct,index:2)
+        probe.dispatchThreads(row,threadsPerThreadgroup:row)
+        probe.endEncoding()
+    }
+    cmd.commit(); cmd.waitUntilCompleted()
+    guard cmd.status == .completed else { throw RenderFailure("Reconstruction command failed") }
+    let values = output.contents().bindMemory(to:V4.self,capacity:w*count)
+    for test in 0..<count {
+        for x in 0..<w {
+            let retained = (test==1 || (test==2 && abs(x-15)>1)) && x<w-1
+            let level: Float = test==0 ? 0.25 : test==6 ? 0 : retained ? 0.28125 : 0.3125
+            let age: Float = test==6 ? 0 : retained ? 2 : 1
+            let v = values[test*w+x]
+            let smoothOK = (test==1 || test==2) ? (0.28...0.313).contains(v.w) : abs(v.w-level)<0.001
+            guard abs(v.x-level)<0.001,abs(v.y-age)<0.001,abs(v.z-(test==0 ? 0.875 : 0.5))<0.001,
+                  v.w.isFinite,smoothOK else {
+                throw RenderFailure("History check failed at case \(test), column \(x), result \(v)")
+            }
+        }
+    }
+}
+#endif
 
 private func projection(_ w: Float,_ h: Float,_ fov: Float,_ jitter: SIMD2<Float>) -> simd_float4x4 {
     let x = 1/tan(fov*Float.pi/360), y = x*w/h, z: Float = 480/(0.05-480)
@@ -306,6 +390,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                         self.game.record("T11 Metal sample budgets passed · center 4 · edge 2 · minimum 1 · disabled 0")
                         self.game.record("T04 Metal sample positions and depth rejection passed")
                         self.game.record("T04 Metal diffuse quarter-rate sequence covered all 16 cells")
+                        self.game.record("T04 Metal history passed translation, local edit, disocclusion, material, cut and current reflection checks")
                         self.game.record("T06 Metal GGX visibility and integrated energy passed")
                         self.game.record("T06 Metal rough cutoff and internal reflection masks passed")
                         self.game.record("T07 Metal motion pixel scale, direction and jitter passed at 16 depths")

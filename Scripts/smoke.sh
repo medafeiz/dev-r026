@@ -63,6 +63,7 @@ grep -Fq 'Raster' simulator.log
 grep -Fq 'T11 Metal sample budgets passed' simulator.log
 grep -Fq 'T04 Metal sample positions and depth rejection passed' simulator.log
 grep -Fq 'T04 Metal diffuse quarter-rate sequence covered all 16 cells' simulator.log
+grep -Fq 'T04 Metal history passed translation, local edit, disocclusion, material, cut and current reflection checks' simulator.log
 grep -Fq 'T06 Metal GGX visibility and integrated energy passed' simulator.log
 grep -Fq 'T06 Metal rough cutoff and internal reflection masks passed' simulator.log
 grep -Fq 'T07 Metal motion pixel scale, direction and jitter passed' simulator.log

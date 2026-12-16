@@ -314,6 +314,16 @@ static inline float3 smoothGI(Input history,Input guide,uint2 tid,int2 high,floa
     return sum/max(w,1e-5f);
 }
 
+// Read back the center row for the Simulator's controlled resolve test.
+kernel void inspectHistory(device float4 *out [[buffer(0)]],Input history [[texture(0)]],
+                           Input guides [[texture(1)]],Input direct [[texture(2)]],
+                           uint x [[thread_position_in_grid]]) {
+    uint2 q=uint2(x,history.get_height()/2);
+    int2 high=int2(history.get_width(),history.get_height())-1;
+    float4 sampleGI=history.read(q);
+    out[x]=float4(sampleGI.x,sampleGI.w,direct.read(q).x,smoothGI(history,guides,q,high,guides.read(q)).x);
+}
+
 kernel void measureReceiver(constant Frame &f [[buffer(0)]],device float4 *out [[buffer(2)]],
                             texture2d<float,access::read> history [[texture(0)]],
                             texture2d<float,access::read> guides [[texture(1)]],
