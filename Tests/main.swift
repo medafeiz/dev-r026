@@ -518,6 +518,34 @@ if CommandLine.arguments.count == 3 {
 }
 var flatConfig = Terrain()
 flatConfig.kind = .flat
+func verifyUploadBoundary() {
+    let map = World(Save("Handoff",flatConfig))
+    func drain(except held: Tile) {
+        let limit = Date().addingTimeInterval(20)
+        while map.chunks.count<13 && Date()<limit {
+            map.stream(2)
+            RunLoop.main.run(until:Date().addingTimeInterval(0.01))
+            for (key,_) in map.ready where key != held { map.meshUploaded(key) }
+            map.ready.removeAll { $0.0 != held }
+        }
+        precondition(map.chunks.count==13 && map.ready.count==1 && map.ready.first?.0==held)
+        map.meshUploaded(nil)
+        map.meshUploaded(Tile(80,80))
+        precondition(!map.detailResident)
+        map.meshUploaded(map.ready.removeFirst().0)
+        precondition(map.detailResident)
+    }
+    precondition(!map.detailResident)
+    drain(except:Tile(2,0))
+    map.save.player.position.x += 16
+    map.stream(2)
+    precondition(!map.detailResident)
+    drain(except:Tile(3,0))
+    map.change(Cell(17,60,4),.lamp)
+    precondition(map.detailResident)
+    print("PASS T11/T15 terrain residency waits for last upload across a tile boundary and retains edited meshes")
+}
+verifyUploadBoundary()
 let live = World(Save("Streaming",flatConfig))
 func loadAroundPlayer(_ key: Tile) {
     let limit = Date().addingTimeInterval(20)

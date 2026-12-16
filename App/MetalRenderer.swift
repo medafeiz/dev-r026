@@ -842,7 +842,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             var warmed = false
             if game.measuring {
                 let cold = probeClock.seconds == nil
-                let ready = world.chunks.count >= 49 && world.ready.isEmpty && !plan.trim
+                let ready = !plan.trim && world.detailResident && world.ready.isEmpty
+                    && scene.horizonResident(world,o.detail)
                 probeClock.advance(now,ready:ready,view:game.cut)
                 warmed = cold && probeClock.seconds != nil
                 if warmed { game.record("T15 reference terrain resident · starting camera timer") }

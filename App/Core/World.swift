@@ -154,6 +154,10 @@ final class World {
         return abs(delta.x)<=simulationChunks && abs(delta.y)<=simulationChunks && chunks[tile(p)] != nil
     }
     private(set) var streamEpoch = 0
+    // A completed CPU chunk can still be waiting for its first GPU upload.
+    // Edits keep the previous mesh visible, so they do not reopen this gate.
+    private var uploaded = Set<Tile>()
+    var detailResident: Bool { !nearby.isEmpty && uploaded.count == nearby.count }
     var ready: [(Tile,[V4])] = []
     var message = ""
     var stepped: ((Block)->Void)?
@@ -230,11 +234,13 @@ final class World {
     // Keep changes until a scene command actually consumes them.
     func lightingSubmitted() { pendingLighting = nil }
     func meshUploaded(_ key: Tile?) {
-        if let key, let chunk = chunks[key], chunk.emitters != (lightCells[key] ?? []) {
+        guard let key, let chunk = chunks[key] else { return }
+        uploaded.insert(key)
+        if chunk.emitters != (lightCells[key] ?? []) {
             lightCells[key] = chunk.emitters.isEmpty ? nil : chunk.emitters
             lightOrigin = nil
         }
-        guard let key, let (a,b) = changedRegions.removeValue(forKey:key) else { return }
+        guard let (a,b) = changedRegions.removeValue(forKey:key) else { return }
         invalidateLighting(a,b)
     }
     init(_ state: Save) {
@@ -283,6 +289,7 @@ final class World {
             }
             nearby.sort { distance($0) < distance($1) }
             let keep = Set(nearby)
+            uploaded.formIntersection(keep)
             chunks = chunks.filter { keep.contains($0.key) }
             revision = revision.filter { keep.contains($0.key) || busy.contains($0.key) }
             dirty.formIntersection(keep)

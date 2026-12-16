@@ -75,10 +75,13 @@ final class Geometry {
         return hint == 0 || UInt64(device.currentAllocatedSize+newBytes+outputHeadroom) < hint
     }
     init(_ d: MTLDevice) { device = d }
-    func trim(_ world: World) {
+    private func trim(_ world: World) {
         guard trimmedEpoch != world.streamEpoch else { return }
         trimmedEpoch = world.streamEpoch
         for key in meshes.keys where key != actors && key != outer && world.chunks[key] == nil {
+            // Keep only the detailed holes in the currently displayed ring.
+            // Other tiles from abandoned requests can retire during fast travel.
+            if currentRing?.detailed.contains(key) == true { continue }
             meshes[key] = nil
             invalid = true
         }
@@ -88,24 +91,34 @@ final class Geometry {
             if meshes[outer] != nil { invalid = true }
             meshes[outer] = nil; distant = nil; currentRing = nil; nextRing = nil
             cache = HorizonCache(); proxyCount = 0; building = false
+            trimmedEpoch = -1
         }
         trim(world)
     }
+    func horizonResident(_ world: World,_ detail: DetailRanges) -> Bool {
+        detail.horizon == detail.full || (currentRing?.epoch == world.streamEpoch && currentRing?.detail == detail)
+    }
     func horizon(_ world: World,_ detail: DetailRanges) throws {
         if detail.horizon == detail.full { purgeDistant(world); return }
-        if currentRing?.epoch == world.streamEpoch && currentRing?.detail == detail { return }
+        if horizonResident(world,detail) { return }
+        trim(world)
         if let (request,mesh) = nextRing {
-            nextRing = nil
             if request.epoch == world.streamEpoch && request.detail == detail {
+                // The new ring already omits every requested full-detail tile.
+                // On first load there is no previous terrain to preserve.
+                if currentRing != nil && !world.detailResident { return }
+                nextRing = nil
                 guard mesh.bytes<=32*1024*1024, admits(mesh.bytes) else { throw RenderFailure("Horizon allocation limit") }
                 let ray = mesh.traced.isEmpty ? nil : try Batch(device,mesh.traced)
                 let far = mesh.distant.isEmpty ? nil : try Batch(device,mesh.distant)
                 // Hand off the two bands together before retiring the previous terrain.
                 meshes[outer] = ray; distant = far; proxyCount = mesh.tiles
                 currentRing = request; invalid = true
+                trimmedEpoch = -1
                 trim(world)
                 return
             }
+            nextRing = nil
         }
         guard !building else { return }
         building = true
