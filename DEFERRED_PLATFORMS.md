@@ -22,3 +22,7 @@ The owner suspended iPad and Mac work on 16 December 2026. Resume only after exp
 ## Restoration after authorization
 
 Compare the current workflow and scripts with `6e4bd90` using `git diff 6e4bd90 -- .github/workflows/build.yml Scripts/package.sh Scripts/smoke.sh project.yml`. Keep intervening iPhone fixes. For an authorized tablet build remove the two iPhone family overrides, restore family 2 alongside family 1 in package checks and restore the tablet step condition on phone success. For authorized Catalyst work restore the Catalyst condition on device package success. Both original conditions also require an uncancelled run. Retain evidence in separate run directories and report device results separately.
+
+## Maintenance scope index
+
+DEFERRED until the owner explicitly resumes work. Skip tablet smoke invocations in `Scripts/smoke.sh`, tablet and Catalyst jobs or steps in `.github/workflows/build.yml`, and their `iPad/` and `catalyst.log` evidence under run diagnostics. Keep shared inputs and `project.yml` intact. No dedicated platform source directory was identified in tracked names.
