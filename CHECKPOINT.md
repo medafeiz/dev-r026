@@ -13,7 +13,7 @@ For rollback use the original checkout or create a fresh worktree at the tag. Ve
 
 ## Progress and validation
 
-CP1 based on aa18ac3. See [map](MODULE_MAP.md), [rules](AGENTS.md), [scope](DEFERRED_PLATFORMS.md) and this checkpoint. Tracked paths and key symbols checked. Run staged diff and link checks before commit. No build inputs changed.
+CP1 based on aa18ac3. See [map](MODULE_MAP.md), [rules](AGENTS.md), [scope](DEFERRED_PLATFORMS.md) and this checkpoint. Tracked paths and key symbols checked. Staged diff and link checks passed. No build inputs changed.
 
 R01 feature work paused. See original local `Docs/MedalightRT_v1.1_R01/` PROGRESS.md, VALIDATION.md, 02_BUG_TRACKER.md and 04_ACCEPTANCE_TESTS.md. No bug closure. Lag, noise, blur, heat and physical T01–T16 remain open, including private T09 fixtures. No phone backup confirmed.
 
@@ -21,4 +21,10 @@ CP1 14f3d6b passed staged diff, link and path checks. CP2 moves the unchanged So
 
 CP3 review only. Pipelines loads rasterLight from Reconstruction.metal. Keep smoke, primary visibility, unsupported-device fallback and recovery separate from supported hardware RT gameplay. No proven dead code. Keep renderer passes, shader ABI, GI, MetalFX and policy unchanged.
 
-Next push only this branch, check for existing CI on HEAD, dispatch once with gh workflow run build.yml --ref codex/medalightRT-v1.1.1-maintenance and validate the new IPA and iPhone smoke. Last passing source remains aa18ac3. Audio behavior requires device checks.
+CP4 source `4a8e188f8a99e5d143681f77775a3f34e6e35e26` pushed after diff, path and reconstruction checks. One manual dispatch via `gh workflow run build.yml --ref codex/medalightRT-v1.1.1-maintenance`. [Run 50313401688](https://github.com/medafeiz/medalightRT/actions/runs/50313401688) matched the source SHA. Last validated build remains aa18ac3. Local `build/50313401688/verify.ps1` checks archive contents and SHA against Diagnostics/validation.log. Its checks passed on the baseline.
+
+**CP4 blocked on hosted macOS capacity.** [Attempt 1](https://github.com/medafeiz/medalightRT/actions/runs/50313401688/attempts/1) job 155197176954 lasted 15m01s. [Attempt 2](https://github.com/medafeiz/medalightRT/actions/runs/50313401688/attempts/2) job 155207155929 lasted 15m00s. Neither acquired a runner. Zero steps and zero artifacts. Portable tests, Apple SDK compilation, Release IPA and simulator smoke remain unverified for CP2. No local Swift or Apple SDK. Keep source isolated and unmerged. CP1 14f3d6b is the docs-only fallback. Its App, Tests, Scripts, project.yml and .github match aa18ac3 exactly. Reuse baseline evidence only there.
+
+Next after runner capacity recovers, check for newer runs on 4a8e188, then use `gh run rerun 50313401688 --failed` if still needed. Verify attempt SHA and conclusion. From this worktree run `gh run download 50313401688 -n MedalightRT-IPA -D build/50313401688` and `gh run download 50313401688 -n Diagnostics -D build/50313401688/Diagnostics` only into unused artifact paths. Run `./build/50313401688/verify.ps1`, inspect portable and iPhone smoke results and record hashes. Keep each new run in its own directory.
+
+After backup and signing checks, test launch, existing worlds, sound toggle, steps, thunder, interactions, pause/resume, inputs, live settings and packs. Compare RTGI, path and hybrid modes, reflections, refraction, FG and heat in matched scenes on iPhone 16 Pro. No runtime or performance conclusion yet.
