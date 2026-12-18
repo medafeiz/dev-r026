@@ -7,7 +7,7 @@ Paths below are relative to `App/`, with bare Core filenames under `App/Core/`. 
 | Session | `MedalightRTApp.swift` Root owns Game and mounts MetalView. `Game.swift` coordinates open, start, saveWorld and leaveWorld. | Session lifetime, pause and restore, T03/T10 |
 | Preferences | Game.applyOptions, `SettingsPanel.swift`, `PreferencePanels.swift`, `Options.swift`, `Preferences.swift` | Live apply and rollback, T03 |
 | Input | Game.consumeInput, `TouchArea.swift`, `PlayKeyboard.swift`, `Player.swift`, `Actors.swift` | Touch coexistence and collision, T02 |
-| Audio | Soundscape in `Game.swift` uses AVFoundation and Block. Game owns start, stop, steps, interactions and thunder. | Device sound toggle, pause and resume |
+| Audio | `Soundscape.swift` uses AVFoundation and Block. Game owns start, stop, steps, interactions and thunder. | Device sound toggle, pause and resume |
 | Saves and simulation | `World.swift` Save and Archive, World.stream/change/flow | Codable keys, paths, edits and water, T10/T11 |
 | Generation | `Terrain.swift` Block, Terrain.generate and Chunk.mesh, World.horizonRequest and `Horizon.swift` | UInt8 IDs, seeds and coordinates, T11 |
 | Survival | `Survival.swift`, `Fauna.swift`, `SurvivalPanel.swift` | Inventory and world interactions, T14 |

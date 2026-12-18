@@ -17,4 +17,8 @@ CP1 based on aa18ac3. See [map](MODULE_MAP.md), [rules](AGENTS.md), [scope](DEFE
 
 R01 feature work paused. See original local `Docs/MedalightRT_v1.1_R01/` PROGRESS.md, VALIDATION.md, 02_BUG_TRACKER.md and 04_ACCEPTANCE_TESTS.md. No bug closure. Lag, noise, blur, heat and physical T01–T16 remain open, including private T09 fixtures. No phone backup confirmed.
 
-Next inspect Soundscape extraction against Game ownership and XcodeGen membership. Keep renderer, World, Terrain and UI intact.
+CP1 14f3d6b passed staged diff, link and path checks. CP2 moves the unchanged Soundscape class from App/Game.swift to App/Soundscape.swift. Foundation provides math and logging. AVFoundation moves with audio. Game owns the same instance and callbacks. Reconstruction check passed ignoring checkout line endings. project.yml includes App. MODULE_MAP.md and CHECKPOINT.md updated.
+
+CP3 review only. Pipelines loads rasterLight from Reconstruction.metal. Keep smoke, primary visibility, unsupported-device fallback and recovery separate from supported hardware RT gameplay. No proven dead code. Keep renderer passes, shader ABI, GI, MetalFX and policy unchanged.
+
+Next push only this branch, check for existing CI on HEAD, dispatch once with gh workflow run build.yml --ref codex/medalightRT-v1.1.1-maintenance and validate the new IPA and iPhone smoke. Last passing source remains aa18ac3. Audio behavior requires device checks.
