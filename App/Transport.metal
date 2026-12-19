@@ -139,7 +139,7 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
         sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,true);
         if(bounce==0) first=sum;
     }
-    return {first*f.limits.x,sum*f.limits.x};
+    return {first,sum};
 }
 
 // Engineering-only T04 dispatch. Split the same production path at its
@@ -253,7 +253,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
             float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false,false);
-            if(f.gi.x>0) base+=diffuseTrace(s,-d,scene,atlas,shadow,f,seed,false,float2(0)).total;
+            if(f.gi.x>0) base+=f.limits.x*diffuseTrace(s,-d,scene,atlas,shadow,f,seed,false,float2(0)).total;
             else base+=diffuse(s)*f.sky.w*0.2;
             if(f.limits.w==1 && m==10)
                 base*=1+0.28*sin(7*s.p.x+f.sky.z)*cos(10*s.p.z-f.sky.z);

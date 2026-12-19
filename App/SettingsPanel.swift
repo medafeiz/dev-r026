@@ -128,7 +128,8 @@ struct SettingsPanel: View {
                         .font(.caption)
                     choices("Resolution",\.giDiv,["Full","Half","Quarter"],[1,2,4])
                     slide("Range",\.giRange,1...256)
-                    slide("Artistic intensity",\.intensity,0...4)
+                    percent("GI Intensity",\.intensity,3)
+                    Text("100% is calibrated. Higher values enhance indirect light.").font(.caption)
                 }
                 toggle("Adaptive sampling",\.adaptive)
                 Toggle("Automatic history",isOn:Binding(get:{o.history==0},set:{game.options.history = $0 ? 0 : 12}))

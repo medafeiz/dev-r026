@@ -697,7 +697,15 @@ do {
     precondition(library.save("Output",look))
     let data = try JSONEncoder().encode(library)
     precondition(Looks.restore(data).items.first?.options == look)
+    look.intensity = 4
     look.bounces = 8
+    precondition(library.save("Legacy GI",look))
+    let oldLooks = try JSONEncoder().encode(library)
+    let upgraded = Looks.restore(oldLooks).items.last?.options
+    precondition(upgraded?.intensity == 3 && upgraded?.bounces == 2 && upgraded?.nightBrightness == 0)
+    look.intensity = 0
+    let zeroGI = try JSONEncoder().encode(look)
+    precondition(Options.restore(zeroGI).intensity == 0 && Options.restore(zeroGI).bounces == 2)
     look.constrain(hardware:true)
     precondition(look.bounces == 2)
     print("PASS T03 output settings migration, round trip, preset and fixed GI depth")

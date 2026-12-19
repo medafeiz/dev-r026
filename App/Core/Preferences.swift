@@ -13,10 +13,12 @@ struct Looks: Codable {
         guard let data, var library = try? JSONDecoder().decode(Looks.self,from:data),
               library.version==1, library.items.count<=64 else { return Looks() }
         var ids = Set<UUID>()
-        library.items = library.items.filter { item in
+        library.items = library.items.compactMap { entry -> NamedLook? in
+            var item = entry
             guard ids.insert(item.id).inserted, !item.name.isEmpty, item.name.count<=40,
-                  let bytes = try? JSONEncoder().encode(item.options) else { return false }
-            return Options.restore(bytes) == item.options
+                  let bytes = try? JSONEncoder().encode(item.options) else { return nil }
+            item.options.migrateTransport()
+            return Options.restore(bytes) == item.options ? item : nil
         }
         return library
     }

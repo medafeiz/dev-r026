@@ -85,9 +85,13 @@ struct Options: Codable, Equatable {
               (0...1).contains(o.nightBrightness), (0...1).contains(o.sharpening), (0.7...1.3).contains(o.contrast),
               (0.1...8).contains(o.exposure), [o.giRange,o.specRange,o.shadowRange].allSatisfy({ (1...256).contains($0) }),
               [o.caustics,o.clouds,o.tone].allSatisfy({ (0...2).contains($0) }) else { return .profile(.low) }
-        // Migrate Phase 1 single-bounce configurations without losing other choices.
-        o.bounces = max(2,o.bounces)
+        // Retain other choices from legacy transport settings.
+        o.migrateTransport()
         return o
+    }
+    mutating func migrateTransport() {
+        if (1...8).contains(bounces) { bounces = 2 }
+        if (3...4).contains(intensity) { intensity = 3 }
     }
     mutating func constrain(hardware: Bool) {
         rt = rt && hardware
