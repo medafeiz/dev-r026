@@ -259,7 +259,8 @@ float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint 
     return sum.a>0 ? float4(sum.rgb/sum.a,1) : float4(0);
 }
 
-kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[texture(1)]],
+kernel void resolve(device atomic_uint *counts [[buffer(2)]],constant uint &measure [[buffer(5)]],
+                    constant Frame &f [[buffer(0)]],depth2d<float> depth [[texture(1)]],
                    Input codes [[texture(2)]],Input raw [[texture(4)]],Input gi [[texture(5)]],Input spec [[texture(6)]],
                    Input history [[texture(7)]],Input oldGuide [[texture(8)]],Output filtered [[texture(9)]],
                    Output guide [[texture(10)]],Output motion [[texture(11)]],Output direct [[texture(12)]],
@@ -299,6 +300,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float4 g=gatherSparse(gi,codes,depth,tid,code,z,diffuseConfig,uint(f.params.x),false);
     float y=luminanceGI(g.rgb);
     float moment=y*y;
+    bool reused=false;
     if(acceptsGI(code,p,prev,last,f)) {
         float2 pixel=last*size-0.5;
         int2 corner=int2(floor(pixel));
@@ -322,6 +324,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
             second+=meta.z*weight;
         }
         if(total>0.05) {
+            reused=true;
             old/=total;
             second/=total;
             if(g.a==0) {
@@ -340,6 +343,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
             }
         }
     }
+    if(measure) atomic_fetch_add_explicit(counts+(reused ? 8 : 9),1u,memory_order_relaxed);
     filtered.write(g,tid);
     guide.write(float4(key,moment,dist),tid);
 }

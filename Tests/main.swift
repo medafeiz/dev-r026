@@ -85,7 +85,7 @@ do {
                               heat:.nominal,pressure:false,now:0)
     precondition(plan.options == locked && plan.options.usesPeripheralGI)
     precondition(!locked.dynamic && !locked.adaptive && locked.clouds == 2)
-    precondition(restored.giRefresh == nil && restored.giPeriod == 2)
+    precondition(restored.giRefresh == nil && restored.giPeriod == 1)
     for period in [1,2,4] {
         var candidate = locked
         candidate.giRefresh = period

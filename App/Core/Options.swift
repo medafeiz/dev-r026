@@ -33,7 +33,7 @@ struct Options: Codable, Equatable {
     var giRefresh: Int?
     var giPeriod: Int {
         guard rt && gi && !path && (history == 0 || history >= 4) else { return 1 }
-        return giRefresh ?? (history == 0 ? 2 : 1)
+        return giRefresh ?? 1
     }
     var detail: DetailRanges { DetailRanges(self) }
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0

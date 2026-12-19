@@ -20,6 +20,7 @@ Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
         uint code=uint(*(const device float*)hit.primitive_data);
         float3 point=p+d*hit.distance;
         if(covered(code,point,atlas.tex,atlas.faces,atlas.wind)) return {point,code,hit.distance};
+        if(atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+7,1u,memory_order_relaxed);
         r.min_distance=hit.distance+0.0005f;
     }
     return {p+d*reach,0,reach};
@@ -141,6 +142,10 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
         if(peak(throughput)<=0) break;
         float3 receiver=s.p;
         if(atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+(separateAlbedo ? 0 : 1),1u,memory_order_relaxed);
+        if(atlas.giCounts) {
+            if(foliage(s.id)) atomic_fetch_add_explicit(atlas.giCounts+5,1u,memory_order_relaxed);
+            if(clearBlock(s.id)) atomic_fetch_add_explicit(atlas.giCounts+6,1u,memory_order_relaxed);
+        }
         Hit h=trace(scene,atlas,s.p,wi,f.gi.w);
         if(!h.code) {
             sum+=throughput*diffuseSky(wi,f);
@@ -437,6 +442,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             ng=freshBudget(diffuseConfig,tid,code,z,rasterPoint,f,codes,depth,history,guides,start);
         }
         if(ng>0) {
+            if(atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+4,1u,memory_order_relaxed);
             for(int i=0;i<ng;i++) {
                 float2 pair=diffusePair(tid.x+tid.y*7589u,start+uint(i));
                 g.rgb+=diffuseTrace(s,-d,scene,atlas,shadow,f,giSeed,true,pair).total;

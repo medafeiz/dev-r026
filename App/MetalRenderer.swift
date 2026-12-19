@@ -68,7 +68,7 @@ private final class DiffuseMeasurement {
         let countRays = Self.countsRays(index)
         if countRays {
             let blit = try checked(cb.makeBlitCommandEncoder())
-            blit.copy(from:pipeline.map,sourceOffset:512*512*4,to:output,destinationOffset:offset+32,size:16)
+            blit.copy(from:pipeline.map,sourceOffset:512*512*4,to:output,destinationOffset:offset+32,size:48)
             blit.endEncoding()
         }
         let enc = try checked(cb.makeComputeCommandEncoder())
@@ -99,9 +99,11 @@ private final class DiffuseMeasurement {
             let sample = output.contents().advanced(by:offset).load(as:V4.self)
             let resolved = output.contents().advanced(by:offset+16).load(as:V4.self)
             if countRays {
+                let sites = output.contents().advanced(by:offset+48).load(as:SIMD4<UInt32>.self)
+                let history = output.contents().advanced(by:offset+64).load(as:SIMD4<UInt32>.self)
                 let rays = output.contents().advanced(by:offset+32).load(as:SIMD4<UInt32>.self)
                 DispatchQueue.main.async {
-                    game.record("T04 frame \(index) · GI segments primary \(rays.x) secondary \(rays.y) · GI visibility lamp \(rays.z) sun \(rays.w)")
+                    game.record("T04 frame \(index) · GI segments primary \(rays.x) secondary \(rays.y) · GI visibility lamp \(rays.z) sun \(rays.w) · fresh sites \(sites.x) · GI segments from foliage \(sites.y) transparent \(sites.z) · transport alpha rejects \(sites.w) · history accepted \(history.x) rejected \(history.y)")
                 }
             }
             if first {
@@ -202,8 +204,8 @@ private final class Pipelines {
         actorMotion = try render("motionVertex","motionColor",.rg16Float)
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
-        // Four counters after the caustic map, written only by sampled T04 frames.
-        map = try checked(device.makeBuffer(length:512*512*4+16,options:.storageModePrivate))
+        // Twelve counter slots after the caustic map, written only by sampled T04 frames.
+        map = try checked(device.makeBuffer(length:512*512*4+48,options:.storageModePrivate))
         let z = MTLDepthStencilDescriptor()
         z.depthCompareFunction = .less; z.isDepthWriteEnabled = true
         depth = try checked(device.makeDepthStencilState(descriptor:z))
@@ -356,6 +358,9 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
         let i = step>=0 ? step%2 : (first ? 0 : 1)
         let enc = try checked(cmd.makeComputeCommandEncoder())
         enc.setComputePipelineState(resolve)
+        var disabled: UInt32 = 0
+        enc.setBuffer(output,offset:0,index:2)
+        enc.setBytes(&disabled,length:4,index:5)
         enc.setBytes(&frame,length:MemoryLayout<Frame>.stride,index:0)
         let textures: [MTLTexture?] = [nil,z,codes,nil,raw,gi,spec,history[1-i],guide[1-i],
                                       history[i],guide[i],motion,direct]
@@ -614,14 +619,21 @@ final class Renderer: NSObject, MTKViewDelegate {
         func run(_ pipeline: MTLComputePipelineState, _ textures: [MTLTexture?],
                  ray: Bool = false, photons: Bool = false) throws {
             #if !targetEnvironment(simulator)
-            var measure: UInt32 = ray && !photons && p.measurement != nil && DiffuseMeasurement.countsRays(index) ? 1 : 0
-            if measure != 0 {
+            var measure: UInt32 = o.rt && !photons && p.measurement != nil && DiffuseMeasurement.countsRays(index) ? 1 : 0
+            if ray && measure != 0 {
                 let blit = try checked(cb.makeBlitCommandEncoder())
                 blit.fill(buffer:p.map,range:(512*512*4)..<p.map.length,value:0)
                 blit.endEncoding()
             }
             #endif
             let enc = try checked(cb.makeComputeCommandEncoder())
+            if pipeline === p.resolve {
+                #if targetEnvironment(simulator)
+                var measure: UInt32 = 0
+                #endif
+                enc.setBuffer(p.map,offset:512*512*4,index:2)
+                enc.setBytes(&measure,length:4,index:5)
+            }
             enc.label = ray ? (photons ? "Photons" : "Direct, GI, glossy, transmission and clouds") :
                 pipeline === p.post ? "Postprocess" : pipeline === p.guides ? "Denoise guides" :
                 pipeline === p.raster ? "Raster lighting" : "Temporal resolve"
