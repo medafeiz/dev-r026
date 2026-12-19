@@ -11,7 +11,7 @@ struct Frame {
 // params = frame number, history cap, reset, path
 // gi/spec = bounces, samples, divisor, range
 // limits = GI gain, spec cutoff, interfaces, caustic mode
-// effects = shadow samples, shadow range, sun radius, transmit shadow
+// effects = shadow samples, shadow range, sun radius, RT terrain radius (negative disables colored transmission)
 // medium = AO samples, AO range, camera medium, max visible distance
 // sky = cloud mode, volume, time in seconds, brightness
 // post = bloom, shutter, focus, vignette
@@ -511,21 +511,21 @@ static inline float3 diffuseSky(float3 d,constant Frame &f) {
 static inline float3 skyLight(float3 d,constant Frame &f,bool disc) {
     return skyAt(f.eye.xyz,d,f,disc);
 }
-static inline float visibilityMap(float3 p,depth2d<float> shadow,constant Frame &f) {
+static inline float visibilityMap(float3 p,depth2d<float> shadow,constant Frame &f,float beyond=0.f) {
     float4 q=f.lightClip*float4(p,1);
     float2 uv=project(q);
     if(any(uv<0)||any(uv>1)||q.z>1||q.z<0) return 1;
     constexpr sampler cmp(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::less_equal);
-    return shadow.sample_compare(cmp,uv,q.z-0.001,level(0));
+    return shadow.sample_compare(cmp,uv,q.z-(0.64f+beyond)/1280.f,level(0));
 }
 static inline float3 mappedSun(Surface s,float3 wo,depth2d<float> shadow,constant Frame &f) {
-    if(dot(s.n,f.sun.xyz)<=0) return 0;
+    if(f.sun.w<=0 || dot(s.n,f.sun.xyz)<=0) return 0;
     float visible=visibilityMap(s.p,shadow,f);
     if(visible<=0) return 0;
     return brdf(s,wo,f.sun.xyz)*incoming(s.p,f)*visible;
 }
 static inline float atmosphericLoss(Hit h,constant Frame &f) {
-    float amount=smoothstep(f.medium.w*0.63,f.medium.w,h.t);
+    float amount=smoothstep(f.medium.w*0.81,f.medium.w,h.t);
     float density=0.00018f+0.00032f*f.sky.y+0.006f*f.atmosphere.x;
     return max(amount,1-exp(-h.t*density));
 }

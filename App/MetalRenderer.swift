@@ -520,10 +520,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         let view = viewMatrix(camera,state.player.forward)
         let clip = jittered*view
         let range = Float(o.detail.horizon*16)
-        let shadowRange = Float(o.distance*16)
-        var ortho = simd_float4x4(diagonal:V4(1/shadowRange,1/shadowRange,-1/640,1))
+        let shadowRange = range + 8
+        var ortho = simd_float4x4(diagonal:V4(1/shadowRange,1/shadowRange,-1/1280,1))
         ortho.columns.3.z = 0.5
-        let lightClip = ortho*viewMatrix(camera,-light)
+        var lightClip = ortho*viewMatrix(camera,-light)
+        // Quantize translation to the existing 1536-square sun map.
+        lightClip.columns.3.x = (lightClip.columns.3.x*768).rounded()/768
+        lightClip.columns.3.y = (lightClip.columns.3.y*768).rounded()/768
         let old = reset ? nil : previous
         let target = game.measuring || game.cameraMode != .player ? Cell(-1,-999,-1) : (world.selection?.hit ?? Cell(-1,-999,-1))
         let gain = o.autoExposure ? 0.84+0.16*daylight : o.exposure
@@ -534,7 +537,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             gi:V4(o.gi ? Float(o.bounces) : 0,o.giSPP,Float(o.giDiv),o.giRange),
             spec:V4(o.reflections ? Float(o.specBounces) : 0,o.specSPP,Float(o.specDiv),o.specRange),
             limits:V4(o.intensity,o.cutoff,o.transmission ? Float(o.interfaces) : 0,Float(o.caustics)),
-            effects:V4(o.shadows ? Float(o.shadowSPP) : 0,o.shadowRange,o.sunSize*Float.pi/360,flag(o.colored)),
+            effects:V4(o.shadows ? Float(o.shadowSPP) : 0,o.shadowRange,o.sunSize*Float.pi/360,Float(o.detail.ray*16)*(o.colored ? 1 : -1)),
             medium:V4(o.ao ? Float(o.aoSPP) : 0,o.radius,Float(world.medium(at:camera).rawValue),range),
             sky:V4(Float(o.clouds),flag(o.fog),Float(climate.elapsed.truncatingRemainder(dividingBy:32768)),0),
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
@@ -559,7 +562,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         for layer in 0..<3 {
             let shadow = layer==0, behind = layer==1
             if behind && o.rt { continue }
-            if shadow && o.rt && o.shadows && !o.fog { continue }
+            if shadow && f.sun.w<=0 { continue }
             let pass = MTLRenderPassDescriptor()
             pass.depthAttachment.texture = shadow ? t.shadow : t.depth
             pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = behind ? .dontCare : .store

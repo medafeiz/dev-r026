@@ -34,7 +34,7 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f,flo
         if(!h.code) return result*exp(-absorption(inside)*remaining);
         // trace() has already rejected holes in cutout foliage. Only media
         // can transmit light, so an opaque blocker needs no material fetch.
-        if(f.effects.w==0 || !clearBlock((h.code>>3u)&255u)) return 0;
+        if(f.effects.w<=0 || !clearBlock((h.code>>3u)&255u)) return 0;
         Surface s=material(h,-d,atlas,f);
         result*=exp(-absorption(inside)*h.t);
         result*=mix(float3(1),s.color,0.35f)*(1-s.opacity);
@@ -100,7 +100,17 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
             sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
     }
     if(peak(sum)<=0) return c;
-    return c+(diffusePath ? sunlight(f) : incoming(s.p,f))*sum/float(count);
+    // The outer ring is raster-only. Compare depths beyond the reliable
+    // ray interval so local glass and soft penumbrae retain RT visibility.
+    float edge=abs(f.effects.w)-distance(s.p.xz,f.eye.xz)-23.f;
+    float reach=clamp(edge,0.f,f.effects.y);
+    float farVisibility=visibilityMap(s.p,shadow,f,reach*0.80f);
+    if(farVisibility<1 && reach>1) {
+        float outer=visibilityMap(s.p,shadow,f,reach);
+        farVisibility=mix(farVisibility,outer,0.5f);
+    }
+    if(farVisibility<=0) return c;
+    return c+(diffusePath ? sunlight(f) : incoming(s.p,f))*sum*(farVisibility/float(count));
 }
 
 struct DiffusePath { float3 first; float3 total; };
