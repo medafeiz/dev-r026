@@ -668,6 +668,23 @@ malformed.specDiv = 0
 let encoded = try JSONEncoder().encode(malformed)
 precondition(!Options.restore(encoded).rt)
 var legacy = Options()
+do {
+    var look = Options()
+    let oldData = try JSONEncoder().encode(look)
+    precondition(Options.restore(oldData).contrast == 1 && Options.restore(oldData).sharpening == 0.22)
+    look.sharpening = 0.65
+    look.contrast = 1.17
+    let saved = try JSONEncoder().encode(look)
+    precondition(Options.restore(saved) == look)
+    var library = Looks()
+    precondition(library.save("Output",look))
+    let data = try JSONEncoder().encode(library)
+    precondition(Looks.restore(data).items.first?.options == look)
+    look.bounces = 8
+    look.constrain(hardware:true)
+    precondition(look.bounces == 2)
+    print("PASS T03 output settings migration, round trip, preset and fixed GI depth")
+}
 legacy.bounces = 1
 legacy.interpolate = false
 let migrated = Options.restore(try JSONEncoder().encode(legacy))

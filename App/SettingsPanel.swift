@@ -114,7 +114,7 @@ struct SettingsPanel: View {
             DisclosureGroup("Indirect diffuse light") {
                 toggle("Ray-traced GI",\.gi)
                 if o.gi {
-                    count("Diffuse bounces",\.bounces,2...8)
+                    Text("Diffuse bounces  2")
                     samples(\.giSPP,false)
                     Toggle("Fixed foveated GI",isOn:Binding(get:{o.peripheralGI == true},
                         set:{game.options.peripheralGI = $0}))
@@ -166,6 +166,8 @@ struct SettingsPanel: View {
             toggle("Automatic daylight exposure",\.autoExposure)
             if !o.autoExposure { slide("Exposure",\.exposure,0.1...8) }
             choices("Tone curve",\.tone,["Filmic","Reinhard","Exponential"])
+            slide("Output sharpening",\.sharpening,0...1)
+            slide("Contrast",\.contrast,0.7...1.3)
             toggle("Bloom",\.bloom)
             toggle("Motion blur",\.motion)
             toggle("Depth of field",\.focus)

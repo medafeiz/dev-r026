@@ -427,9 +427,24 @@ vertex Full screenVertex(uint i [[vertex_id]]) {
     float2 uv=float2((i<<1u)&2u,i&2u);
     return {float4(ndc(uv),0,1),uv};
 }
-fragment float4 displayColor(Full v [[stage_in]],texture2d<float> image [[texture(0)]]) {
+fragment float4 displayColor(Full v [[stage_in]],texture2d<float> image [[texture(0)]],
+                             constant float2 &adjustment [[buffer(0)]]) {
     constexpr sampler s(filter::linear,address::clamp_to_edge);
-    return float4(image.sample(s,v.uv).rgb,1);
+    float3 c=image.sample(s,v.uv).rgb;
+    if(adjustment.x>0) {
+        float2 dx=float2(1.f/float(image.get_width()),0);
+        float2 dy=float2(0,1.f/float(image.get_height()));
+        float3 a=image.sample(s,v.uv-dx).rgb, b=image.sample(s,v.uv+dx).rgb;
+        float3 l=image.sample(s,v.uv-dy).rgb, r=image.sample(s,v.uv+dy).rgb;
+        float3 lo=min(c,min(min(a,b),min(l,r))), hi=max(c,max(max(a,b),max(l,r)));
+        float3 detail=c-0.25f*(a+b+l+r);
+        float strength=adjustment.x/(1.f+3.f*peak(hi-lo));
+        c=clamp(c+detail*strength,lo,hi);
+    }
+    // Smooth luminance curve with fixed black, mid-gray and SDR white. Preserve EDR.
+    float y=dot(c,float3(0.2126,0.7152,0.0722));
+    c*=1.f+(adjustment.y-1.f)*(y-0.18f)*saturate(1.f-y)*3.f;
+    return float4(c,1);
 }
 
 // Draw only the visible edges after upscaling / interpolation. Never feed

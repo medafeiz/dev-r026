@@ -119,7 +119,7 @@ private struct Root: View {
                         HStack {
                             Button(game.panel == .settings && game.world != nil ? "Apply & resume" : "Back",systemImage:"chevron.left") { back() }
                             Spacer()
-                            Text("MEDALIGHT  /  1.1").font(.caption.bold()).tracking(2)
+                            Text("MEDALIGHT  /  1.1.2").font(.caption.bold()).tracking(2)
                         }
                     }
                     switch game.panel {
@@ -201,7 +201,7 @@ private struct Root: View {
         VStack(alignment:.leading,spacing:12) {
             HStack(spacing:10) {
                 Image(systemName:"cube.transparent.fill").font(.title).accessibilityHidden(true)
-                Text("EDITION   /   1.1").tracking(2).font(.caption.bold())
+                Text("EDITION   /   1.1.2").tracking(2).font(.caption.bold())
             }.foregroundStyle(mint)
             Text("MedalightRT").font(.system(size:40,weight:.black,design:.rounded))
                 .lineLimit(1).minimumScaleFactor(0.55).shadow(color:.black.opacity(0.6),radius:6)

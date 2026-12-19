@@ -33,3 +33,9 @@ CP3 review only. Pipelines loads rasterLight from Reconstruction.metal. Keep smo
 Next use a separately signed copy on iPhone 16 Pro after independent phone data export and identity checks. Keep the unsigned archives unchanged. No further CI needed for this documentation update.
 
 After backup and signing checks, test launch, existing worlds, sound toggle, steps, thunder, interactions, pause/resume, inputs, live settings and packs. Compare RTGI, path and hybrid modes, reflections, refraction, FG and heat in matched scenes on iPhone 16 Pro. No runtime or performance conclusion yet.
+
+
+## v1.1.2 iPhone lighting
+
+WIP from c4c6fc8 in build/lighting on codex/iphone-v1.1.2. Recovery tag backup/pre-lighting-c4c6fc8. Get-FileHash matched CP4 run 50313401688. Inspect shared presentation boundary for iPhone FG ordering. Next audit Transport, Surface, Reconstruction, Options and renderer bindings, test settings and visibility then dispatch build.yml. Risks include temporal instability, exposure and GPU cost. Device gates remain open.
+Output increment on c4c6fc8. Options, SettingsPanel, MetalRenderer, Reconstruction, app and package version, Tests/main.swift. Diff, both presentation bindings and monotonic SDR contrast sweep passed locally. Swift round trips pending CI. Next change transport and atmosphere, then build.

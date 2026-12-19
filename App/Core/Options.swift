@@ -31,6 +31,16 @@ struct Options: Codable, Equatable {
     var usesPeripheralGI: Bool { rt && gi && peripheralGI == true && giSPP>0.25 }
     var detail: DetailRanges { DetailRanges(self) }
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0
+    // Optional storage keeps pre-1.1.2 options and named looks decodable.
+    var sharpeningAmount: Float?, contrastAmount: Float?
+    var sharpening: Float {
+        get { sharpeningAmount ?? 0.22 }
+        set { sharpeningAmount = limited(newValue,0,1) }
+    }
+    var contrast: Float {
+        get { contrastAmount ?? 1 }
+        set { contrastAmount = limited(newValue,0.7,1.3) }
+    }
     var bloom = true, motion = false, focus = false, vignette = true, grain = false, hdr = false
     var normals = true, parallax = false, linear = false, mip = true, aniso = 1
     var fov: Float = 85, sensitivity: Float = 1, size: Float = 1, left = false, sound = true
@@ -64,6 +74,7 @@ struct Options: Codable, Equatable {
               [1,2,4,8].contains(o.aniso), (50...110).contains(o.fov), (0.3...3).contains(o.sensitivity),
               (0.7...1.4).contains(o.size), (0...64).contains(o.history), (0...1).contains(o.cutoff),
               (0...4).contains(o.intensity), (0...5).contains(o.sunSize), (0.1...10).contains(o.radius),
+              (0...1).contains(o.sharpening), (0.7...1.3).contains(o.contrast),
               (0.1...8).contains(o.exposure), [o.giRange,o.specRange,o.shadowRange].allSatisfy({ (1...256).contains($0) }),
               [o.caustics,o.clouds,o.tone].allSatisfy({ (0...2).contains($0) }) else { return .profile(.low) }
         // Migrate Phase 1 single-bounce configurations without losing other choices.
@@ -72,7 +83,7 @@ struct Options: Codable, Equatable {
     }
     mutating func constrain(hardware: Bool) {
         rt = rt && hardware
-        bounces = limited(bounces,2,8)
+        bounces = 2
         if !rt { path = false; gi = false; reflections = false; transmission = false; shadows = false; ao = false }
         if !transmission { caustics = 0 }
         if gi { ao = false }

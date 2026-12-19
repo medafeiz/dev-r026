@@ -717,6 +717,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let encoder = try checked(cmd.makeRenderCommandEncoder(descriptor:pass),"Display encoder unavailable")
         encoder.setRenderPipelineState(p.display)
         encoder.setFragmentTexture(texture,index:0)
+        var adjustment = SIMD2<Float>(game.options.sharpening,game.options.contrast)
+        encoder.setFragmentBytes(&adjustment,length:MemoryLayout<SIMD2<Float>>.stride,index:0)
         encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         let alpha = Float(game.hud.outlineOpacity ?? 0.35)
         if frame.target.y >= 0,alpha>0,let targets = buffers {
@@ -933,6 +935,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let enc = try checked(fx.makeRenderCommandEncoder(descriptor:pass))
                 enc.setRenderPipelineState(p.display)
                 enc.setFragmentTexture(t.raw,index:0)
+                // Intermediate linear fallback feeds interpolation. Grade only the final presentation.
+                var neutral = SIMD2<Float>(0,1)
+                enc.setFragmentBytes(&neutral,length:MemoryLayout<SIMD2<Float>>.stride,index:0)
                 enc.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
                 enc.endEncoding(); submit(fx,1)
             }
