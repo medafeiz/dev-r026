@@ -143,6 +143,21 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
                       !sameLayer(8,0.98,9,0.98));
     }
     counts[16+tid]=check;
+    uint4 refresh=0;
+    uint2 site=uint2(tid%4,tid/4)*4u+2u;
+    for(uint k=0;k<4;k++) {
+        float4 base=float4(2,1,4,5);
+        refresh.x+=uint(sampleBudget(refreshGrid(base,1),site,k));
+        refresh.y+=uint(sampleBudget(refreshGrid(base,2),site,k));
+        refresh.z+=uint(sampleBudget(refreshGrid(base,4),site,k));
+    }
+    float4 steady=float4(0.25f,0.25f,0.25f,4);
+    float2 plane=historyKey(8u);
+    float4 meta=float4(plane,0.0625f,16);
+    refresh.w=uint(stableGI(steady,meta.z) && !stableGI(steady,0.5f) &&
+                   !stableGI(float4(steady.rgb,3),meta.z) && compatibleGI(meta,plane,16) &&
+                   !compatibleGI(meta,historyKey(9u),16) && !compatibleGI(meta,plane,15));
+    counts[96+tid]=refresh;
     // With unit reflectance, alpha=1 and a normal view, integrating
     // Smith masking over the upper half of the sphere yields 1 - ln(2).
     float3 n=float3(0,1,0);
@@ -221,16 +236,17 @@ float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint 
         int2 p=start+int2(x,y)*step;
         if(any(p<0)||any(p>=int2(image.get_width(),image.get_height()))) continue;
         uint2 q=uint2(p);
-        // Unscheduled glossy taps carry zero alpha. Reject them before
-        // fetching depth and material. Dense diffuse keeps its layer gate.
+        // Fractional and deferred GI sites also carry zero alpha.
+        // Reject empty taps before reading the layer.
         float4 tap=0;
-        if(glossy) {
+        bool sparse=glossy || config.y<1;
+        if(sparse) {
             tap=image.read(q);
             if(tap.a<=0) continue;
         }
         float oz=depth.read(q);
         if(!sameLayer(code,z,uint(codes.read(q).r),oz)) continue;
-        if(!glossy) {
+        if(!sparse) {
             tap=image.read(q);
             if(tap.a<=0) continue;
         }
@@ -242,10 +258,6 @@ float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint 
     }
     return sum.a>0 ? float4(sum.rgb/sum.a,1) : float4(0);
 }
-
-// A half-float cannot store every packed material exactly. Keep two small
-// integer components for exact surface/medium comparisons. z is E[luma²].
-static inline float luminanceGI(float3 c) { return dot(c,float3(0.2126,0.7152,0.0722)); }
 
 kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[texture(1)]],
                    Input codes [[texture(2)]],Input raw [[texture(4)]],Input gi [[texture(5)]],Input spec [[texture(6)]],
@@ -287,14 +299,11 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
     float4 g=gatherSparse(gi,codes,depth,tid,code,z,diffuseConfig,uint(f.params.x),false);
     float y=luminanceGI(g.rgb);
     float moment=y*y;
-    bool changed=f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w;
-    if(code>0 && (code&524288u)==0 && !changed && f.params.z==0 && prev.w>0.001 &&
-       all(last>0) && all(last<1) && !clearBlock((code>>3u)&255u)) {
+    if(acceptsGI(code,p,prev,last,f)) {
         float2 pixel=last*size-0.5;
         int2 corner=int2(floor(pixel));
         float2 fraction=fract(pixel);
         float previousDistance=length(previousPoint-f.previous.xyz);
-        float tolerance=clamp(previousDistance*0.008f,0.045f,0.38f);
         float4 old=0;
         float second=0, total=0;
         // Reject disocclusions per tap before interpolating history.
@@ -303,7 +312,7 @@ kernel void resolve(constant Frame &f [[buffer(0)]],depth2d<float> depth [[textu
             int2 q=corner+offset;
             if(any(q<0) || any(q>=int2(size))) continue;
             float4 meta=oldGuide.read(uint2(q));
-            if(any(meta.xy!=key) || abs(meta.w-previousDistance)>tolerance) continue;
+            if(!compatibleGI(meta,key,previousDistance)) continue;
             float4 h=history.read(uint2(q));
             if(h.a<=0) continue;
             float2 w=1-abs(fraction-float2(offset));

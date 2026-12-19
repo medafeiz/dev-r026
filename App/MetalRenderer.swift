@@ -45,6 +45,8 @@ private struct Frame {
 
 #if !targetEnvironment(simulator)
 private final class DiffuseMeasurement {
+    // Coprime to both the four sampling phases and the eight jitter positions.
+    static func countsRays(_ index: Int) -> Bool { index%31 == 0 }
     let paths, receiver: MTLComputePipelineState
     private let output: MTLBuffer
     private static let count = 4096
@@ -63,6 +65,12 @@ private final class DiffuseMeasurement {
         let n = Self.count
         let first = !recorded
         let offset = n*16+(index%4)*256
+        let countRays = Self.countsRays(index)
+        if countRays {
+            let blit = try checked(cb.makeBlitCommandEncoder())
+            blit.copy(from:pipeline.map,sourceOffset:512*512*4,to:output,destinationOffset:offset+32,size:16)
+            blit.endEncoding()
+        }
         let enc = try checked(cb.makeComputeCommandEncoder())
         enc.setBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
         if first {
@@ -90,6 +98,12 @@ private final class DiffuseMeasurement {
             guard command.status == .completed else { return }
             let sample = output.contents().advanced(by:offset).load(as:V4.self)
             let resolved = output.contents().advanced(by:offset+16).load(as:V4.self)
+            if countRays {
+                let rays = output.contents().advanced(by:offset+32).load(as:SIMD4<UInt32>.self)
+                DispatchQueue.main.async {
+                    game.record("T04 frame \(index) · GI segments primary \(rays.x) secondary \(rays.y) · GI visibility lamp \(rays.z) sun \(rays.w)")
+                }
+            }
             if first {
                 let values = output.contents().bindMemory(to:V4.self,capacity:n)
                 var mean = V4.zero, valid = 0
@@ -188,7 +202,8 @@ private final class Pipelines {
         actorMotion = try render("motionVertex","motionColor",.rg16Float)
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
-        map = try checked(device.makeBuffer(length:512*512*4,options:.storageModePrivate))
+        // Four counters after the caustic map, written only by sampled T04 frames.
+        map = try checked(device.makeBuffer(length:512*512*4+16,options:.storageModePrivate))
         let z = MTLDepthStencilDescriptor()
         z.depthCompareFunction = .less; z.isDepthWriteEnabled = true
         depth = try checked(device.makeDepthStencilState(descriptor:z))
@@ -199,7 +214,7 @@ private final class Pipelines {
         #if targetEnvironment(simulator)
         if CommandLine.arguments.contains("--observatory") {
             let test = try kernel("verifySampling")
-            let output = try checked(device.makeBuffer(length:96*16,options:.storageModeShared))
+            let output = try checked(device.makeBuffer(length:112*16,options:.storageModeShared))
             let plant = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let velocities = try checked(device.makeBuffer(length:16*16,options:.storageModeShared))
             let current = SIMD2<Float>(0.25,-0.389), prior = SIMD2<Float>(-0.25,0.167)
@@ -218,7 +233,7 @@ private final class Pipelines {
             encoder.dispatchThreads(extent,threadsPerThreadgroup:extent)
             encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw RenderFailure("Sampling test command failed") }
-            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:96)
+            let counts = output.contents().bindMemory(to:SIMD4<UInt32>.self,capacity:112)
             for block in Block.allCases {
                 let id = Int(block.rawValue)
                 let flags = counts[80+id/16]
@@ -238,6 +253,9 @@ private final class Pipelines {
                 }
                 let expected = SIMD4<UInt32>(4,x==0 || x==15 ? 2 : 4,1,0)
                 guard counts[x] == expected else { throw RenderFailure("Unexpected peripheral sample rate") }
+                guard counts[x+96] == SIMD4<UInt32>(4,2,1,1) else {
+                    throw RenderFailure("GI refresh coverage or confidence rejection mismatch")
+                }
                 let hits: UInt32 = x%2==1 && (x/4)%2==1 ? 1 : 0
                 guard counts[x+16] == SIMD4<UInt32>(hits,4,4,4) else {
                     throw RenderFailure("Sparse sampling or surface rejection mismatch")
@@ -292,7 +310,7 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
     let layers = try (0..<8).map { _ in try targetTexture(device,.rgba16Float,w,h) }
     let raw = layers[0], gi = layers[1], spec = layers[2], direct = layers[3]
     let history = [layers[4],layers[5]], guide = [layers[6],layers[7]]
-    let cases = 7, panLength = 16
+    let cases = 8, panLength = 16
     let count = cases+panLength
     func signal(_ step: Int) -> Double { step%2==0 ? 0.21875 : 0.28125 }
     let output = try checked(device.makeBuffer(length:w*count*16,options:.storageModeShared))
@@ -319,7 +337,7 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
         let id = Int((test==4 ? Block.basalt : Block.chalk).rawValue)
         let fills = [MTLClearColorMake(Double(id*8+4),0,0,0),
                      MTLClearColorMake(0.125,0,0,test==6 ? 2 : 3),
-                     MTLClearColorMake(level,level,level,1),
+                     test==7 ? MTLClearColorMake(0,0,0,0) : MTLClearColorMake(level,level,level,1),
                      MTLClearColorMake(bright ? 0.75 : 0.375,0,0,1)]
         for (slot,texture) in [codes,raw,gi,spec].enumerated() {
             pass.colorAttachments[slot].texture = texture
@@ -361,6 +379,13 @@ private func checkHistory(_ device: MTLDevice,_ queue: MTLCommandQueue,
             let level: Float = test==0 ? 0.25 : test==6 ? 0 : retained ? 0.28125 : 0.3125
             let age: Float = test==6 ? 0 : retained ? 2 : 1
             let v = values[test*w+x]
+            if test==7 {
+                let valid = x<w-1
+                guard v.x == (valid ? 0.25 : 0), v.y == (valid ? 1 : 0), v.z == 0.5 else {
+                    throw RenderFailure("Missing GI sample changed age or survived disocclusion")
+                }
+                continue
+            }
             let smoothOK = (test==1 || test==2) ? (0.28...0.313).contains(v.w) : abs(v.w-level)<0.001
             guard abs(v.x-level)<0.001,abs(v.y-age)<0.001,abs(v.z-(test==0 ? 0.875 : 0.5))<0.001,
                   v.w.isFinite,smoothOK else {
@@ -545,8 +570,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
-            jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.invalidation,
-            lamp:V4(Float(world.lights.count),flag(exposed),flag(o.usesPeripheralGI),
+            jitter:V4(j.x,j.y,old?.jitter.x ?? 0,old?.jitter.y ?? 0),edit:world.diffuseInvalidation(range:o.giRange),
+            lamp:V4(Float(world.lights.count),flag(exposed),Float(o.usesPeripheralGI ? o.giPeriod : -o.giPeriod),
                     old?.sky.z ?? Float(climate.elapsed.truncatingRemainder(dividingBy:32768))),
             solar:V4(bodies.solar,o.shadowStrength),moon:V4(bodies.moon,bodies.lunarCover),
             weather:V4(climate.coverage,climate.rain,climate.wetness,climate.flash),
@@ -588,6 +613,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         func run(_ pipeline: MTLComputePipelineState, _ textures: [MTLTexture?],
                  ray: Bool = false, photons: Bool = false) throws {
+            #if !targetEnvironment(simulator)
+            var measure: UInt32 = ray && !photons && p.measurement != nil && DiffuseMeasurement.countsRays(index) ? 1 : 0
+            if measure != 0 {
+                let blit = try checked(cb.makeBlitCommandEncoder())
+                blit.fill(buffer:p.map,range:(512*512*4)..<p.map.length,value:0)
+                blit.endEncoding()
+            }
+            #endif
             let enc = try checked(cb.makeComputeCommandEncoder())
             enc.label = ray ? (photons ? "Photons" : "Direct, GI, glossy, transmission and clouds") :
                 pipeline === p.post ? "Postprocess" : pipeline === p.guides ? "Denoise guides" :
@@ -605,6 +638,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             if ray {
                 enc.setAccelerationStructure(p.geometry.scene,bufferIndex:1)
                 enc.setBuffer(p.map,offset:0,index:2)
+                if !photons { enc.setBytes(&measure,length:4,index:5) }
                 p.geometry.declareSceneReads(enc)
             }
             #endif
@@ -622,7 +656,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             try run(pass,[p.atlas],ray:true,photons:true)
         }
         let lighting = o.rt ? try checked(p.rt,"Ray pipeline unavailable") : p.raster
-        try run(lighting,[p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec,t.modulation],ray:o.rt)
+        try run(lighting,[p.atlas,t.depth,t.codes,t.shadow,t.raw,t.gi,t.spec,t.modulation,
+                          o.rt ? t.history[1-i] : nil,o.rt ? t.guides[1-i] : nil],ray:o.rt)
         try run(p.resolve,[nil,t.depth,t.codes,nil,t.raw,t.gi,t.spec,t.history[1-i],t.guides[1-i],
                            t.history[i],t.guides[i],t.motion,t.local])
         // Resolve has already supplied camera motion for all pixels. Replace
@@ -1116,10 +1151,14 @@ final class Renderer: NSObject, MTKViewDelegate {
                 #else
                 let presentation = "\(s) presented · \(g) generated/s"
                 #endif
+                let central = min(1,o.giSPP)
+                let edge = o.usesPeripheralGI ? min(1,max(0.25,o.giSPP/2)) : central
+                func refresh(_ rate: Float) -> Int { Int(100*max(0.25,rate/Float(o.giPeriod))/rate) }
+                let cadence = o.gi ? " · stable visits center \(refresh(central))% edge \(refresh(edge))%" : ""
                 let info = "\(r) rendered · \(presentation)\n\(ms)\n\(label)\n" +
                     "\(world.chunks.count) loaded · \(scene.proxyCount) proxy tiles · Metal \(device.currentAllocatedSize>>20) MiB · heat \(state.rawValue)\n" +
                     "Simulation \(o.detail.simulation) · detail \(o.distance) · ray \(o.rt ? o.detail.ray : 0) · horizon \(o.detail.horizon)\n" +
-                    "Fixed GI shading requested \(game.options.peripheralGI == true) · active \(o.usesPeripheralGI)\n" +
+                    "Fixed GI shading requested \(game.options.peripheralGI == true) · active \(o.usesPeripheralGI)\(cadence)\n" +
                     "Asked \(game.options.preset.rawValue) · \(game.options.output)p · \(game.options.quality.rawValue) · RT \(game.options.rt)\n" +
                     "Active \(o.distance) chunks · GI \(o.gi ? o.bounces : 0)b \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)\n" +
                     "FG requested \(game.options.interpolate) · active \(t.generated != nil) · render cap \(cap)"

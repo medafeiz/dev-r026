@@ -84,6 +84,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         }
     }
     if(chosen>0) {
+        if(diffusePath && atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+2,1u,memory_order_relaxed);
         samplePower*=shadowRay(scene,s.p,sampleDirection,atlas,f,distanceToLight);
         c+=samplePower*(total/chosen);
     }
@@ -113,6 +114,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
             }
         }
         if(farVisibility<=0) continue;
+        if(diffusePath && atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+3,1u,memory_order_relaxed);
         float3 visibility=shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
         if(peak(visibility)>0) sum+=brdf(s,wo,wi)*visibility;
     }
@@ -138,6 +140,7 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
         throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
         if(peak(throughput)<=0) break;
         float3 receiver=s.p;
+        if(atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+(separateAlbedo ? 0 : 1),1u,memory_order_relaxed);
         Hit h=trace(scene,atlas,s.p,wi,f.gi.w);
         if(!h.code) {
             sum+=throughput*diffuseSky(wi,f);
@@ -316,7 +319,63 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
     return sum;
 }
 
+// Only defer a site when resolve will find a compatible nearest tap.
+// Its bilinear weight is >= 1/4, above resolve's 0.05 acceptance floor.
+static inline int freshBudget(float4 config,uint2 tid,uint code,float z,float3 rasterPoint,
+                              constant Frame &f,texture2d<float,access::read> codes,depth2d<float> depth,
+                              texture2d<float,access::read> history,texture2d<float,access::read> guides,
+                              thread uint &start) {
+    uint frame=uint(f.params.x);
+    int budget=guidedBudget(config,tid,frame,code,z,codes,depth);
+    float period=abs(f.lamp.z);
+    if(period<=1 || f.params.z!=0 || f.params.w!=0 || config.y<=0.25f || code==0 ||
+       (code&(524288u|4194304u))!=0 || foliage((code>>3u)&255u) || clearBlock((code>>3u)&255u))
+        return budget;
+
+    float4 grid=refreshGrid(config,period);
+    uint2 owner=sampleOwner(config,tid,frame);
+    uint2 anchor=sampleOwner(grid,tid,frame);
+    if(all(tid==anchor)) {
+        // Use consecutive digital-net indices on sparse visits, not every
+        // second or fourth direction from the original sequence.
+        start=diffuseSequence(grid,tid,frame)*uint(budget);
+        return budget;
+    }
+    if(budget==0) {
+        // A borrower whose original owner may rest must still have a live
+        // same-layer gather tap or valid history. Protect thin disocclusions.
+        if(all(owner==anchor) || guidedBudget(grid,tid,frame,code,z,codes,depth)==0) return 0;
+    } else if(any(tid!=owner)) {
+        // Local silhouette repairs have no lattice visit of their own.
+        float4 repair=float4(2,1.f/period,1,0);
+        if(sampleBudget(repair,tid,frame)>0) {
+            start=32768u+diffuseSequence(repair,tid,frame);
+            return budget;
+        }
+    }
+    // A recurring forced phase must not take only even or odd directions.
+    uint cycle=grid.y<0.5f ? 4u : 2u;
+    start=(1u+frame%cycle)*40503u+(frame/cycle)*uint(max(1,budget));
+    float4 prev=f.lastClip*float4(rasterPoint,1);
+    float2 last=prev.w>0.001f ? project(prev) : float2(0);
+    if(acceptsGI(code,rasterPoint,prev,last,f)) {
+        float2 size=float2(codes.get_width(),codes.get_height());
+        float2 pixel=last*size;
+        float2 shift=abs(pixel-(float2(tid)+0.5f)+f.jitter.zw-f.jitter.xy);
+        if(budget>0 && any(shift>1.f)) return budget;
+        uint2 q=uint2(pixel);
+        float4 meta=guides.read(q);
+        if(compatibleGI(meta,historyKey(code),length(rasterPoint-f.previous.xyz))) {
+            float4 h=history.read(q);
+            if(budget==0 && h.a>0) return 0;
+            if(stableGI(h,meta.z)) return 0;
+        }
+    }
+    return max(1,budget);
+}
+
 kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
+                     constant uint &measure [[buffer(5)]],
                      constant uint *faces [[buffer(4)]],
                      constant Emitter *lights [[buffer(3)]],
                      device atomic_uint *map [[buffer(2)]],
@@ -324,15 +383,19 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
                      texture2d<float,access::read> codes [[texture(2)]],depth2d<float> shadow [[texture(3)]],
                      texture2d<float,access::write> raw [[texture(4)]],texture2d<float,access::write> gi [[texture(5)]],
                      texture2d<float,access::write> spec [[texture(6)]],
-                     texture2d<float,access::write> modulation [[texture(7)]],sampler smp [[sampler(0)]],
+                     texture2d<float,access::write> modulation [[texture(7)]],
+                     texture2d<float,access::read> history [[texture(8)]],
+                     texture2d<float,access::read> guides [[texture(9)]],sampler smp [[sampler(0)]],
                      uint2 tid [[thread_position_in_grid]]) {
     float2 uv=(float2(tid)+0.5)/float2(raw.get_width(),raw.get_height());
     float z=depth.read(tid);
     float3 p=reconstruct(uv,z,f);
+    float3 rasterPoint=p;
     float3 d=normalize(p-f.eye.xyz);
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
     Atlas atlas={tex,smp,lights,faces,windField(f)};
+    if(measure!=0) atlas.giCounts=map+262144;
     // Dynamic fragments and the outer raster horizon retain their primary depth.
     if(f.params.w>0 && (code&(524288u|4194304u))==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
@@ -367,9 +430,13 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         bool internal=clearBlock(s.id) && f.limits.z>0 && eta*eta*(1-cosine*cosine)>1;
         mask=effectMask(albedo,s.rough,f.limits.y,internal);
         if(f.limits.x<=0) mask&=~1u;
-        int ng=(mask&1u) ? guidedBudget(diffuseConfig,tid,uint(f.params.x),code,z,codes,depth) : 0;
+        uint start=0;
+        int ng=0;
+        if((mask&1u) && f.gi.x>0) {
+            start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
+            ng=freshBudget(diffuseConfig,tid,code,z,rasterPoint,f,codes,depth,history,guides,start);
+        }
         if(ng>0) {
-            uint start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
             for(int i=0;i<ng;i++) {
                 float2 pair=diffusePair(tid.x+tid.y*7589u,start+uint(i));
                 g.rgb+=diffuseTrace(s,-d,scene,atlas,shadow,f,giSeed,true,pair).total;

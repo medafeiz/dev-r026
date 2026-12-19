@@ -127,6 +127,16 @@ struct SettingsPanel: View {
                     Text("Halves diffuse sample density near screen edges, down to 0.25. Keeps the center, textures, depth and motion at their selected quality. Compute shading only. Hardware rate maps \(cap.variableRasterization ? "available" : "unavailable").")
                         .font(.caption)
                     choices("Resolution",\.giDiv,["Full","Half","Quarter"],[1,2,4])
+                    if !o.path && (o.history == 0 || o.history >= 4) {
+                        Picker("Stable GI refresh",selection:Binding(get:{o.giPeriod},
+                            set:{game.options.giRefresh = $0})) {
+                            Text("100%").tag(1)
+                            Text("50%").tag(2)
+                            Text("25%").tag(4)
+                        }
+                        Text("Applies to stable primary samples. Each fresh visit keeps its sample count. Fractional rates stay at or above one visit per four rendered frames. Changes and noisy surfaces refresh sooner.")
+                            .font(.caption)
+                    }
                     slide("Range",\.giRange,1...256)
                     percent("GI Intensity",\.intensity,3)
                     Text("100% is calibrated. Higher values enhance indirect light.").font(.caption)

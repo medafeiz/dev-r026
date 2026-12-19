@@ -18,7 +18,7 @@ struct Frame {
 // post = bloom, shutter, focus, vignette
 // grading = grain, exposure, curve, EDR headroom
 // jitter = current and previous subpixel offsets
-// lamp = emitter count, exposed to rain, fixed peripheral GI enabled, previous wind time
+// lamp = emitter count, exposed to rain, signed refresh period (+ peripheral GI), previous wind time
 static inline float peripheralRate(float2 uv,float rate,bool enabled) {
     float2 v=uv*2-1;
     return enabled && dot(v,v)>0.72f ? max(0.25f,rate*0.5f) : rate;
@@ -79,6 +79,7 @@ struct Atlas {
     constant Emitter *lights;
     constant uint *faces;
     float4 wind;
+    device atomic_uint *giCounts=nullptr;
 };
 static inline float coneFactor(Emitter e,float3 direction) {
     if(e.direction.w<0) return 1;
@@ -157,6 +158,26 @@ static inline float3 normalFor(uint code) {
 // Face (3 bits), material (8), outside medium (7), plane (18,23),
 // dynamic flag (19), biome (20...21), horizon (22).
 static inline bool clearBlock(uint m) { return (m>=10 && m<=12) || (m>=20 && m<=35) || (m>=66 && m<=70); }
+static inline bool acceptsGI(uint code,float3 p,float4 prev,float2 last,constant Frame &f) {
+    return code!=0 && (code&524288u)==0 && !clearBlock((code>>3u)&255u) &&
+           f.params.z==0 && prev.w>0.001f && all(last>0) && all(last<1) &&
+           !(f.edit.w>0 && distance(p,f.edit.xyz)<=f.edit.w);
+}
+static inline bool compatibleGI(float4 meta,float2 key,float dist) {
+    return all(meta.xy==key) && abs(meta.w-dist)<=clamp(dist*0.008f,0.045f,0.38f);
+}
+static inline float luminanceGI(float3 c) { return dot(c,float3(0.2126,0.7152,0.0722)); }
+static inline bool stableGI(float4 h,float moment) {
+    float mean=luminanceGI(h.rgb);
+    float limit=0.035f+0.25f*mean;
+    return h.a>=4 && moment-mean*mean<=limit*limit;
+}
+// Nested subsets of the existing lattice. Never spread nominal visits
+// farther apart than four real frames, including the peripheral band.
+static inline float4 refreshGrid(float4 config,float period) {
+    config.y=max(0.25f,min(1.f,config.y)/period);
+    return config;
+}
 static inline float2 surfaceUV(float3 p,float3 axis) {
     return float2(abs(axis.x)>0 ? p.z : p.x,abs(axis.y)>0 ? p.z : -p.y);
 }

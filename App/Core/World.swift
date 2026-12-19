@@ -208,6 +208,7 @@ final class World {
         guard read(p).adjustable, settings.valid else { return }
         if save.lamps == nil { save.lamps = [:] }
         save.lamps?[p] = settings
+        pendingEmission = true
         invalidateLighting(p,p)
         lightOrigin = nil
     }
@@ -219,7 +220,7 @@ final class World {
         for positions in lightCells.values {
             for p in positions { sources.consider(p) }
         }
-        lights = sources.ordered(previous:lights) { p in
+        let updated = sources.ordered(previous:lights) { p in
             let block = read(p)
             var mask = 0
             if block.plant {
@@ -236,8 +237,19 @@ final class World {
             }
             return SceneEmitter(p,block,save.lamps?[p] ?? LampSettings(block),faces:mask)
         }
+        // An edit may change an emitter in place or expose a previously
+        // blocked face without changing the set of emitting cells.
+        if pendingLighting != nil && !pendingEmission {
+            pendingEmission = updated.prefix(4).contains { source in
+                !lights.prefix(4).contains { old in
+                    old.center == source.center && old.color == source.color && old.direction == source.direction
+                }
+            }
+        }
+        lights = updated
     }
     private var pendingLighting: (Cell,Cell)?
+    private var pendingEmission = false
     private func invalidateLighting(_ a: Cell,_ b: Cell) {
         if let (low,high) = pendingLighting {
             pendingLighting = (simd_min(low,a),simd_max(high,b))
@@ -248,9 +260,16 @@ final class World {
         let radius = 5+simd_distance(V3(a),V3(b))*0.5
         return V4((V3(a)+V3(b)+V3(repeating:1))*0.5,radius)
     }
+    func diffuseInvalidation(range: Float) -> V4 {
+        var region = invalidation
+        // An explicit emitter can illuminate a vertex 48 blocks away.
+        // Either diffuse segment can then carry that change to the receiver.
+        if pendingEmission && region.w>0 { region.w += 48 + 2*range }
+        return region
+    }
     // An acceleration-only submission does not run the history resolve.
     // Keep changes until a scene command actually consumes them.
-    func lightingSubmitted() { pendingLighting = nil }
+    func lightingSubmitted() { pendingLighting = nil; pendingEmission = false }
     func meshUploaded(_ key: Tile?) {
         guard let key, let chunk = chunks[key] else { return }
         uploaded.insert(key)
@@ -261,6 +280,7 @@ final class World {
             return abs(origin.x-key.x)+abs(origin.y-key.y)<=1
         }) { lightOrigin = nil }
         if chunk.emitters != (lightCells[key] ?? []) {
+            if changedRegions[key] != nil { pendingEmission = true }
             lightCells[key] = chunk.emitters.isEmpty ? nil : chunk.emitters
             lightOrigin = nil
         }

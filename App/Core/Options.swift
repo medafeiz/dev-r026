@@ -29,6 +29,12 @@ struct Options: Codable, Equatable {
     var simulationChunks: Int?, rayChunks: Int?, horizonChunks: Int?
     var peripheralGI: Bool?
     var usesPeripheralGI: Bool { rt && gi && peripheralGI == true && giSPP>0.25 }
+    // Optional so older worlds and named looks retain their selected SPP.
+    var giRefresh: Int?
+    var giPeriod: Int {
+        guard rt && gi && !path && (history == 0 || history >= 4) else { return 1 }
+        return giRefresh ?? (history == 0 ? 2 : 1)
+    }
     var detail: DetailRanges { DetailRanges(self) }
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0
     // Optional storage keeps pre-1.1.2 options and named looks decodable.
@@ -80,6 +86,7 @@ struct Options: Codable, Equatable {
               (1...8).contains(o.bounces), (1...4).contains(o.specBounces),
               rates.contains(o.giSPP), rates.dropLast().contains(o.specSPP),
               [1,2,4].contains(o.giDiv), [1,2,4].contains(o.specDiv),
+              [1,2,4].contains(o.giRefresh ?? 1),
               (2...8).contains(o.interfaces), (1...8).contains(o.shadowSPP), (1...8).contains(o.aoSPP),
               (2...16).contains(o.distance), (1...16).contains(o.simulationChunks ?? 3),
               (2...20).contains(o.rayChunks ?? 7), (2...26).contains(o.horizonChunks ?? 14),
