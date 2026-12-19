@@ -165,7 +165,22 @@ kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(
     out[i]=float4(dot(direct,luma),dot(path.first,luma),dot(path.total-path.first,luma),dot(path.total,luma));
 }
 
-float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+// Secondary surfaces use the same linear emission, direct lighting and
+// diffuse transport. A local GI stream leaves subsequent GGX samples intact.
+float3 secondaryRadiance(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+                         constant Frame &f,thread uint &seed) {
+    float3 c=lighting(s,wo,scene,atlas,shadow,f,seed,false,false);
+    if(!any(diffuse(s)>0)) return c;
+    if(f.gi.x==0) return c+diffuse(s)*diffuseSky(s.n,f);
+    if(f.limits.x<=0) return c;
+    uint indirectSeed=seed^0xf719365bu;
+    return c+f.limits.x*diffuseTrace(s,wo,scene,atlas,shadow,f,indirectSeed,false,float2(0)).total;
+}
+
+float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
+               device atomic_uint *map,constant Frame &f,thread uint &seed,float dispersion);
+
+float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,device atomic_uint *map,
               constant Frame &f,thread uint &seed) {
     float3 throughput=1, sum=0;
     for(int bounce=0;bounce<int(f.spec.x) && s.rough<=f.limits.y;bounce++) {
@@ -183,7 +198,12 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
         if(!hit.code) { sum+=throughput*skyAt(s.p,wi,f,true); break; }
         wo=-wi;
         s=material(hit,wo,atlas,f);
-        sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,false);
+        float3 radiance=secondaryRadiance(s,wo,scene,atlas,shadow,f,seed);
+        if(clearBlock(s.id) && f.limits.z>0) {
+            uint transmittedSeed=seed^0x293a04efu;
+            radiance+=through(s,wi,scene,atlas,shadow,map,f,transmittedSeed,0.f);
+        }
+        sum+=throughput*radiance;
     }
     return sum;
 }
@@ -252,9 +272,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
         if(!hit.code) return sum+weight*skyAt(s.p,d,f,true);
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
-            float3 base=lighting(s,-d,scene,atlas,shadow,f,seed,false,false);
-            if(f.gi.x>0) base+=f.limits.x*diffuseTrace(s,-d,scene,atlas,shadow,f,seed,false,float2(0)).total;
-            else base+=diffuse(s)*f.sky.w*0.2;
+            float3 base=secondaryRadiance(s,-d,scene,atlas,shadow,f,seed);
             if(f.limits.w==1 && m==10)
                 base*=1+0.28*sin(7*s.p.x+f.sky.z)*cos(10*s.p.z-f.sky.z);
             if(f.limits.w==2) {
@@ -332,7 +350,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         seed=pixel^0xa5937d31u;
         int nr=(mask&2u) ? guidedBudget(f.spec,tid,uint(f.params.x),code,z,codes,depth) : 0;
         if(nr>0) {
-            for(int i=0;i<nr;i++) r.rgb+=glossy(s,-d,scene,atlas,shadow,f,seed);
+            for(int i=0;i<nr;i++) r.rgb+=glossy(s,-d,scene,atlas,shadow,map,f,seed);
             r=float4(cameraWeight*r.rgb/float(nr),1);
         }
         seed=pixel^0x39a44f13u;
