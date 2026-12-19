@@ -2,6 +2,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AVFoundation
 
+private enum AppVersion {
+    static let display = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—"
+}
+
 @main
 struct MedalightRTApp: App {
     @StateObject private var game = Game()
@@ -121,7 +125,7 @@ private struct Root: View {
                         HStack {
                             Button(game.panel == .settings && game.world != nil ? "Apply & resume" : "Back",systemImage:"chevron.left") { back() }
                             Spacer()
-                            Text("MEDALIGHT  /  1.1.4").font(.caption.bold()).tracking(2)
+                            Text("MEDALIGHT  /  \(AppVersion.display)").font(.caption.bold()).tracking(2)
                         }
                     }
                     switch game.panel {
@@ -204,7 +208,7 @@ private struct Root: View {
         VStack(alignment:.leading,spacing:12) {
             HStack(spacing:10) {
                 Image(systemName:"cube.transparent.fill").font(.title).accessibilityHidden(true)
-                Text("EDITION   /   1.1.4").tracking(2).font(.caption.bold())
+                Text("EDITION   /   \(AppVersion.display)").tracking(2).font(.caption.bold())
             }.foregroundStyle(mint)
             Text("MedalightRT").font(.system(size:40,weight:.black,design:.rounded))
                 .lineLimit(1).minimumScaleFactor(0.55).shadow(color:.black.opacity(0.6),radius:6)

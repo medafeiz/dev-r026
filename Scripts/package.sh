@@ -16,8 +16,12 @@ plist="$app/Info.plist"
 plutil -lint "$plist"
 readkey() { plutil -extract "$1" raw -o - "$plist"; }
 test "$(readkey CFBundleIdentifier)" = com.medalightrt.app
-test "$(readkey CFBundleShortVersionString)" = 1.1.5
-test "$(readkey CFBundleVersion)" = 6
+test "$(readkey CFBundleShortVersionString)" = 1.1.6
+test "$(readkey CFBundleVersion)" = 7
+if grep -Eq '(MEDALIGHT|EDITION) +/ +[0-9]+\.[0-9]+' App/MedalightRTApp.swift; then
+    echo "Version labels must use AppVersion.display" >&2
+    exit 1
+fi
 test "$(readkey MinimumOSVersion)" = 18.0
 test "$(readkey CFBundleExecutable)" = MedalightRT
 test "$(readkey DTPlatformName)" = iphoneos
