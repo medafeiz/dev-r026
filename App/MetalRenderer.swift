@@ -241,7 +241,7 @@ private final class Pipelines {
                     throw RenderFailure("Sparse sampling or surface rejection mismatch")
                 }
                 guard counts[x+80].z == 1, counts[x+80].w == 1 else {
-                    throw RenderFailure("Emitter face selection or output adjustment mismatch")
+                    throw RenderFailure("Emitter face, cloud profile or output adjustment mismatch")
                 }
                 let ggx = counts[x+32]
                 guard counts[x+64] == SIMD4<UInt32>(repeating:1) else {

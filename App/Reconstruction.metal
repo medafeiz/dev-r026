@@ -197,7 +197,10 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
     float3 testColor=float3(float(tid)*0.125f);
     bool stable=all(outputContrast(testColor,1.f)==testColor) &&
         all(outputContrast(float3(0),1.3f)==0) && all(outputContrast(float3(2),0.7f)==2);
-    counts[80+tid]=uint4(media,cutouts,uint(exposed),uint(stable));
+    float cell=weatherCell(float2(float(tid)*137.f,-81.f));
+    bool profileOK=cell>=0 && cell<=1 && cloudProfile(0.f,cell)==0 && cloudProfile(1.f,cell)==0 &&
+        cloudProfile(0.6f,1.f)>0 && cloudProfile(0.6f,0.f)==0 && cloudProfile(0.31f,0.f)>0;
+    counts[80+tid]=uint4(media,cutouts,uint(exposed),uint(stable && profileOK));
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),

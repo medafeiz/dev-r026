@@ -364,6 +364,20 @@ static inline float phaseHG(float mu,float g) {
     float d=max(0.01f,1+g*g-2*g*mu);
     return (1-g*g)/(4*pi*d*sqrt(d));
 }
+// Fixed-seed weather cells move with the same wind as the detail field.
+static inline float weatherCell(float2 xz) {
+    float2 p=xz*(1.f/213.f);
+    float3 i=float3(floor(p),37.f);
+    float2 a=fract(p);
+    a=a*a*(3-2*a);
+    return mix(mix(hashCloud(i),hashCloud(i+float3(1,0,0)),a.x),
+               mix(hashCloud(i+float3(0,1,0)),hashCloud(i+float3(1,1,0)),a.x),a.y);
+}
+static inline float cloudProfile(float height,float mass) {
+    float base=0.24f*(1-mass);
+    float h=(height-base)/(0.24f+0.76f*mass);
+    return smoothstep(0.f,0.15f,h)*(1-smoothstep(0.42f,1.f,h));
+}
 // A finite, advected world-space density field. Cheap samples for optical
 // depth and additional erosion detail only along the view ray.
 static inline float cloud(float3 p,constant Frame &f,bool detail) {
@@ -375,15 +389,16 @@ static inline float cloud(float3 p,constant Frame &f,bool detail) {
         float3 cell=floor(p/float3(14,6,14));
         return step(1.12f-cover,hashCloud(cell))*step(0.21f,h)*step(h,0.73f);
     }
-    float profile=smoothstep(0.f,0.16f,h)*(1-smoothstep(0.45f,1.f,h));
+    float field=weatherCell(p.xz);
+    float mass=smoothstep(0.24f,0.86f,field+0.32f*(cover-0.5f));
+    float profile=cloudProfile(h,mass);
+    if(profile<=0) return 0;
     float3 q=p*float3(0.016,0.033,0.016);
-    float shape=noise3(q)+0.74f*cover-0.63f-(1-profile)*0.54f;
-    if(shape<=-0.18f) return 0;
-    if(detail) {
-        shape+=0.27f*(noise3(q*2.67f+9.f)-0.5f);
-        shape+=0.1f*(noise3(q*6.1f-4.f)-0.5f);
-    }
-    return smoothstep(-0.05f,0.31f,shape)*profile;
+    float shape=noise3(q)+0.74f*cover-0.63f+(field-0.5f)*0.68f-(1-profile)*0.54f;
+    // The detail octave can add at most 0.16. Skip only guaranteed empty samples.
+    if(shape<=-0.21f) return 0;
+    if(detail) shape+=0.32f*(noise3(q*3.4f+9.f)-0.5f);
+    return smoothstep(-0.05f,0.31f,shape)*profile*mix(0.38f,1.18f,mass);
 }
 static inline float cloudShadow(float3 p,constant Frame &f) {
     if(f.sky.x==0 || p.y>=175 || f.sun.y<0.025f) return 1;
@@ -446,7 +461,7 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
     float stepLength=(end-start)/float(samples);
     float3 light=0;
     float trans=1;
-    float phase=phaseHG(dot(d,f.sun.xyz),0.65f);
+    float3 source=sunlight(f)*(phaseHG(dot(d,f.sun.xyz),0.65f)+0.085f);
     for(int i=0;i<samples && trans>0.012f;i++) {
         float3 p=origin+d*(start+(i+0.5f)*stepLength);
         float density=cloud(p,f,true);
@@ -454,7 +469,7 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
         float selfTau=cloud(p+f.sun.xyz*5.f,f,false)+cloud(p+f.sun.xyz*13.f,f,false);
         float sunTrans=exp(-selfTau*1.2f);
         float extinction=1-exp(-density*stepLength*(f.sky.x<1.5f ? 0.9f : 0.117f));
-        float3 scattered=sunlight(f)*(phase+0.085f)*sunTrans;
+        float3 scattered=source*sunTrans;
         light+=trans*extinction*(scattered+f.weather.w);
         trans*=1-extinction;
     }
