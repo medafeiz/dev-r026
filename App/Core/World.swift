@@ -250,7 +250,11 @@ final class World {
         guard let key, let chunk = chunks[key] else { return }
         uploaded.insert(key)
         // A neighboring mesh upload can uncover a lamp across a chunk boundary.
-        if !lightCells.isEmpty { lightOrigin = nil }
+        if lights.contains(where: { emitter in
+            let center = emitter.center
+            let origin = tile(cell(V3(center.x,center.y,center.z)))
+            return abs(origin.x-key.x)+abs(origin.y-key.y)<=1
+        }) { lightOrigin = nil }
         if chunk.emitters != (lightCells[key] ?? []) {
             lightCells[key] = chunk.emitters.isEmpty ? nil : chunk.emitters
             lightOrigin = nil

@@ -49,30 +49,37 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f,flo
 float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
                 constant Frame &f,thread uint &seed,bool primary,bool diffusePath) {
     float3 c=s.color*s.glow;
-    uint countLamps=min(4u,uint(f.lamp.x));
-    // Direct samples stay stationary. At a diffuse vertex use uniform
-    // unit-area samples and reservoir-select one visibility ray in total.
+    uint countLamps=any(diffuse(s)>0) ? min(4u,uint(f.lamp.x)) : 0u;
+    // One visibility ray per direct emitter, one across all emitters at a
+    // diffuse vertex. Keep face selection independent of the sun and GGX.
     float total=0, chosen=0, distanceToLight=0;
     float3 samplePower=0, sampleDirection=0;
     for(uint k=0;k<countLamps;k++) {
         Emitter e=atlas.lights[k];
         float3 delta=e.center.xyz-s.p;
         if(dot(delta,delta)>48.f*48.f || dot(s.n,delta)<-0.87f) continue;
+        // Rank can change at a camera-cell boundary. Key the pattern by
+        // voxel instead so reordering a retained lamp cannot scramble it.
+        uint3 cellKey=as_type<uint3>(int3(floor(e.center.xyz)));
+        uint faceSeed=seed^(cellKey.x*73856093u)^(cellKey.y*19349663u)^(cellKey.z*83492791u)^0x92d68ca2u;
         float2 uv=float2(0.5f);
-        if(diffusePath) { uv.x=rnd(seed); uv.y=rnd(seed); }
+        if(diffusePath || (uint(e.color.w)&255u)>=53u) {
+            uv.x=rnd(faceSeed); uv.y=rnd(faceSeed);
+        }
         for(uint axis=0;axis<3;axis++) {
             float3 wi=0; float reach=0;
             float3 power=incidentFace(e,axis,uv,s,wo,atlas,wi,reach);
             float w=peak(power);
             if(w<=0) continue;
-            if(diffusePath) {
-                total+=w;
-                if(chosen==0 || rnd(seed)*total<w) {
-                    chosen=w; samplePower=power; sampleDirection=wi; distanceToLight=reach;
-                }
-            } else {
-                c+=power*shadowRay(scene,s.p,wi,atlas,f,reach);
+            total+=w;
+            if(chosen==0 || rnd(faceSeed)*total<w) {
+                chosen=w; samplePower=power; sampleDirection=wi; distanceToLight=reach;
             }
+        }
+        if(!diffusePath && chosen>0) {
+            float3 visibility=shadowRay(scene,s.p,sampleDirection,atlas,f,distanceToLight);
+            c+=samplePower*visibility*(total/chosen);
+            chosen=0; total=0;
         }
     }
     if(chosen>0) {

@@ -44,3 +44,4 @@ Transport WIP on 5463d11. Core Climate, Lighting, World, MetalRenderer, Surface,
 
 724d2dc pushed. Run 50415293376 in progress. Live preview follow-up in MetalRenderer, MedalightRTApp, SimulatorCheck and smoke.sh. Reuse latest output during paused adjustment, avoid simulation, frame counters and transaction commits. Validate persistence in simulator. Last verified IPA still CP4.
 Run 50415293376 portable, device compilation and packaging passed. Preview diff and smoke markers checked. Simulator in progress.
+Follow-up from b9b5a8d. World restricts mask refresh to nearby mesh uploads. Transport weights visible faces and keys selection to emitter cells. Local algebra check matched explicit sums for 8190 binary visibility patterns with one to twelve weighted candidates. This is not a GPU measurement. Next push, gh workflow run build.yml --ref codex/iphone-v1.1.2, verify archive and T03 marker. Check partial-shadow noise on device.
