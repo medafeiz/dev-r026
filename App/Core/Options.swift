@@ -32,6 +32,14 @@ struct Options: Codable, Equatable {
     var detail: DetailRanges { DetailRanges(self) }
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0
     // Optional storage keeps pre-1.1.2 options and named looks decodable.
+    var nightAmount: Float?
+    var nightBrightness: Float {
+        get { nightAmount ?? 0.25 }
+        set { nightAmount = limited(newValue,0,1) }
+    }
+    func environmentScale(day: Float) -> Float {
+        1 + (4*nightBrightness-1)*(1-day)
+    }
     var sharpeningAmount: Float?, contrastAmount: Float?
     var sharpening: Float {
         get { sharpeningAmount ?? 0.22 }
@@ -74,7 +82,7 @@ struct Options: Codable, Equatable {
               [1,2,4,8].contains(o.aniso), (50...110).contains(o.fov), (0.3...3).contains(o.sensitivity),
               (0.7...1.4).contains(o.size), (0...64).contains(o.history), (0...1).contains(o.cutoff),
               (0...4).contains(o.intensity), (0...5).contains(o.sunSize), (0.1...10).contains(o.radius),
-              (0...1).contains(o.sharpening), (0.7...1.3).contains(o.contrast),
+              (0...1).contains(o.nightBrightness), (0...1).contains(o.sharpening), (0.7...1.3).contains(o.contrast),
               (0.1...8).contains(o.exposure), [o.giRange,o.specRange,o.shadowRange].allSatisfy({ (1...256).contains($0) }),
               [o.caustics,o.clouds,o.tone].allSatisfy({ (0...2).contains($0) }) else { return .profile(.low) }
         // Migrate Phase 1 single-bounce configurations without losing other choices.

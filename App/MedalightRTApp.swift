@@ -73,7 +73,7 @@ private struct Root: View {
             if game.world == nil { WorldBackdrop() }
             if game.world != nil {
                 MetalView(game:game,preview:previewing && game.active && game.suspension == nil ?
-                    SIMD2<Float>(game.options.sharpening,game.options.contrast) : nil).id(game.session).ignoresSafeArea()
+                    V4(game.options.sharpening,game.options.contrast,game.options.nightBrightness,game.options.intensity) : nil).id(game.session).ignoresSafeArea()
                 if !game.paused && !game.measuring {
                     PlayKeyboard(game:game).frame(width:1,height:1)
                 }

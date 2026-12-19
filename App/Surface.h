@@ -7,6 +7,7 @@ struct Frame {
     float4 eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit, lamp;
     float4 solar, moon, weather, atmosphere;
 };
+// atmosphere.w = day-blended night environment scale
 // params = frame number, history cap, reset, path
 // gi/spec = bounces, samples, divisor, range
 // limits = GI gain, spec cutoff, interfaces, caustic mode
@@ -410,8 +411,8 @@ static inline float3 atmosphere(float3 d,constant Frame &f) {
     float3 source=(rp*rayleigh+phaseHG(mu,0.74f)*aerosol)/total;
     float3 multi=scattered*(0.32f+0.28f*scattered);
     float3 color=scattered*source*sunlight(f)*3.3f+multi*f.sky.w;
-    color+=float3(0.00012,0.00024,0.0006)*(1-f.atmosphere.z);
-    color+=float3(0.9,0.29,0.09)*exp(-abs(f.solar.y)*13.f)*powr(saturate(1-d.y),5.f)*0.45f;
+    color+=float3(0.00012,0.00024,0.0006)*(1-f.atmosphere.z)*f.atmosphere.w;
+    color+=float3(0.9,0.29,0.09)*exp(-abs(f.solar.y)*13.f)*powr(saturate(1-d.y),5.f)*0.45f*f.atmosphere.w;
     color=mix(color,float3(dot(color,float3(0.28,0.55,0.17))),f.weather.y*0.62f);
     return color+f.weather.w*float3(0.6,0.76,1.1);
 }
@@ -421,7 +422,7 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
     float radius=f.atmosphere.y;
     float sm=length(d-f.solar.xyz)/radius;
     float mm=length(d-f.moon.xyz)/radius;
-    float night=1-f.atmosphere.z;
+    float night=(1-f.atmosphere.z)*f.atmosphere.w;
     if(d.y>-0.03f) {
         float3 stellar=d*420;
         float star=hashCloud(floor(stellar));
@@ -434,7 +435,7 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
             float maria=0.45f+0.4f*noise3(surface*4.f)+0.18f*noise3(surface*19.f);
             float3 moon=maria*(phase+0.018f)*mix(float3(1.7,1.81,2),float3(0.29,0.055,0.018),f.moon.w);
             float3 foreground=atmosphere(d,f)*(0.65f*f.atmosphere.z);
-            color=mix(color,moon+foreground,1-smoothstep(0.93f,1.05f,mm));
+            color=mix(color,moon*f.atmosphere.w+foreground,1-smoothstep(0.93f,1.05f,mm));
         }
     }
     if(f.sky.x<0.5f || abs(d.y)<0.001f) return color;

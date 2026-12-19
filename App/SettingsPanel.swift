@@ -19,6 +19,12 @@ struct SettingsPanel: View {
             Slider(value:binding(path),in:bounds)
         }
     }
+    private func percent(_ title: String,_ path: WritableKeyPath<Options,Float>,_ maximum: Float) -> some View {
+        VStack(alignment:.leading) {
+            Text("\(title)  \(Int((100*o[keyPath:path]).rounded()))%").font(.subheadline)
+            Slider(value:binding(path),in:0...maximum,step:0.01)
+        }
+    }
     private func choices(_ title: String,_ path: WritableKeyPath<Options,Int>,_ names: [String],_ values: [Int] = []) -> some View {
         Picker(title,selection:binding(path)) {
             ForEach(names.indices,id:\.self) { i in Text(names[i]).tag(values.isEmpty ? i : values[i]) }
@@ -161,6 +167,7 @@ struct SettingsPanel: View {
     }
     @ViewBuilder private var appearance: some View {
         DisclosureGroup("Sky & lens") {
+            percent("Night Environment Brightness",\.nightBrightness,1)
             choices("Clouds",\.clouds,["Off","Voxel","Volumetric"])
             toggle("Volumetric lighting and fog",\.fog)
             toggle("Automatic daylight exposure",\.autoExposure)

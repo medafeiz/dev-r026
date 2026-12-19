@@ -4,7 +4,7 @@ import simd
 
 struct MetalView: UIViewRepresentable {
     let game: Game
-    let preview: SIMD2<Float>?
+    let preview: V4?
     func makeCoordinator() -> Renderer { Renderer(game) }
     func makeUIView(context: Context) -> MTKView {
         let v = MTKView(frame:.zero,device:game.device)
@@ -32,6 +32,13 @@ private struct Frame {
     var clip, inverse, last, light: simd_float4x4
     var eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit, lamp: V4
     var solar, moon, weather, atmosphere: V4
+    mutating func applyEnvironment(_ bodies: Celestial,_ options: Options) {
+        let scale = options.environmentScale(day:bodies.day)
+        let daylight = bodies.day*(1-0.96*bodies.solarCover)
+        sun.w = bodies.radiance*scale
+        sky.w = (0.0003+daylight+bodies.moonlight*0.08)*scale
+        atmosphere.w = scale
+    }
 }
 
 #if !targetEnvironment(simulator)
@@ -403,7 +410,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var previousTargets: Targets?
     private var outstanding = 0
     private var staging: UUID?
-    fileprivate var preview: SIMD2<Float>?
+    fileprivate var preview: V4?
+    private var renderedCamera: ViewState?
+    private var renderedOptions: Options?
+    private var previewLight: SIMD2<Float>?
+    private var previewBusy = false
     private var pending: MTLTexture?
     private var waiting = DrawableWait()
     private var previous: Frame?
@@ -494,7 +505,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let w = Float(t.size.width), h = Float(t.size.height)
         let climate = state.climate ?? Climate()
         let bodies = Celestial(state.time,climate)
-        let light = bodies.key, lux = bodies.radiance
+        let light = bodies.key
         let daylight = bodies.day*(1-0.96*bodies.solarCover)
         let haze = max(climate.fog,climate.rain*0.44)
         let exposed = climate.rain>0.01 && world.chunks[tile(cell(camera))]?.openSky(cell(camera)) == true
@@ -515,8 +526,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         let old = reset ? nil : previous
         let target = game.measuring || game.cameraMode != .player ? Cell(-1,-999,-1) : (world.selection?.hit ?? Cell(-1,-999,-1))
         let gain = o.autoExposure ? 0.84+0.16*daylight : o.exposure
-        let f = Frame(clip:clip,inverse:clip.inverse,last:old?.clip ?? clip,light:lightClip,
-            eye:V4(camera,flag(o.normals)),sun:V4(light,lux),
+        var f = Frame(clip:clip,inverse:clip.inverse,last:old?.clip ?? clip,light:lightClip,
+            eye:V4(camera,flag(o.normals)),sun:V4(light,0),
             previous:V4(old?.eye.x ?? camera.x,old?.eye.y ?? camera.y,old?.eye.z ?? camera.z,flag(o.parallax)),
             params:V4(Float(index),Float(o.history == 0 ? (o.giSPP<1 ? 24 : 12) : o.history),flag(reset),flag(o.path)),
             gi:V4(o.gi ? Float(o.bounces) : 0,o.giSPP,Float(o.giDiv),o.giRange),
@@ -524,8 +535,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             limits:V4(o.intensity,o.cutoff,o.transmission ? Float(o.interfaces) : 0,Float(o.caustics)),
             effects:V4(o.shadows ? Float(o.shadowSPP) : 0,o.shadowRange,o.sunSize*Float.pi/360,flag(o.colored)),
             medium:V4(o.ao ? Float(o.aoSPP) : 0,o.radius,Float(world.medium(at:camera).rawValue),range),
-            sky:V4(Float(o.clouds),flag(o.fog),Float(climate.elapsed.truncatingRemainder(dividingBy:32768)),
-                   0.0003+daylight+bodies.moonlight*0.08),
+            sky:V4(Float(o.clouds),flag(o.fog),Float(climate.elapsed.truncatingRemainder(dividingBy:32768)),0),
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),
@@ -534,7 +544,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                     old?.sky.z ?? Float(climate.elapsed.truncatingRemainder(dividingBy:32768))),
             solar:V4(bodies.solar,bodies.solarCover),moon:V4(bodies.moon,bodies.lunarCover),
             weather:V4(climate.coverage,climate.rain,climate.wetness,climate.flash),
-            atmosphere:V4(haze,climate.visibleDiameter*Float.pi/360,bodies.day,state.time))
+            atmosphere:V4(haze,climate.visibleDiameter*Float.pi/360,bodies.day,0))
+        f.applyEnvironment(bodies,o)
         return (f,ViewState(view:view,projection:proj,jitter:j,vertical:2*atan(1/y)*180/Float.pi,dt:dt,reset:reset))
     }
 
@@ -770,9 +781,52 @@ final class Renderer: NSObject, MTKViewDelegate {
     func draw(in view: MTKView) {
         if preview != nil, game.panel == .settings, game.active, game.suspension == nil,
            let p = gpu, let t = buffers, let frame = previous, index>0 {
-            let actual = t.output[((index-1)%2)%t.output.count]
+            let slot = (index-1)%2
+            let actual = t.output[slot%t.output.count]
+            let requested = SIMD2(game.options.nightBrightness,game.options.intensity)
+            if requested != previewLight, let world = game.world, var options = renderedOptions, var camera = renderedCamera,
+               !game.measuring, !game.pressure, ProcessInfo.processInfo.thermalState != .critical {
+                // Reuse the last valid scene and targets. Never tick gameplay or
+                // apply pending layout/RT changes while dragging a light control.
+                guard !previewBusy else { return }
+                #if !targetEnvironment(simulator)
+                if options.rt && p.geometry.scene == nil { return }
+                #endif
+                options.nightBrightness = requested.x
+                options.intensity = requested.y
+                var lit = frame
+                let bodies = Celestial(world.save.time,world.save.climate ?? Climate())
+                lit.applyEnvironment(bodies,options)
+                lit.limits.x = requested.y
+                lit.params.z = 1
+                do {
+                    let cmd = try checked(p.queue.makeCommandBuffer())
+                    try encode(p,t,cmd,options,lit,slot,world.lights)
+                    camera.reset = true
+                    if t.scaled { t.upscale(cmd,camera,slot) }
+                    previewBusy = true
+                    previewLight = requested
+                    cmd.addCompletedHandler { [weak self, weak view] command in
+                        let failed = command.error != nil
+                        DispatchQueue.main.async {
+                            guard let self else { return }
+                            self.previewBusy = false
+                            if failed { self.previewLight = nil; return }
+                            if self.preview != nil && self.game.panel == .settings &&
+                                requested != SIMD2(self.game.options.nightBrightness,self.game.options.intensity) {
+                                view?.draw()
+                            }
+                        }
+                    }
+                    cmd.commit()
+                    try present(t.size.mode == .off || t.scaled ? actual : t.raw,view,p,lit,generated:false,previewOnly:true)
+                } catch { previewLight = nil }
+                return
+            }
             // A missed preview can be retried on the next slider change.
-            try? present(actual,view,p,frame,generated:false,previewOnly:true)
+            let relit = renderedOptions.map { requested != SIMD2($0.nightBrightness,$0.intensity) } ?? false
+            try? present(relit && !t.scaled && t.size.mode != .off && previewLight == requested ? t.raw : actual,
+                         view,p,frame,generated:false,previewOnly:true)
             return
         }
         if gpu == nil && !game.paused { prepare(); return }
@@ -990,6 +1044,9 @@ final class Renderer: NSObject, MTKViewDelegate {
             if !uniformReset { metrics.heat(interval*1000,state == .serious) }
             clock.submitted(now)
             lastCut = game.cut
+            renderedCamera = camera
+            renderedOptions = o
+            previewLight = SIMD2(o.nightBrightness,o.intensity)
             previous = uniform; index += 1
             if stableSince == 0 { stableSince = now }
             if now-stableSince >= 10 && retry.failures > 0 { retry = RetryWindow() }
