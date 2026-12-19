@@ -10,8 +10,8 @@ targets:
     info:
       path: Config/Info.plist
       properties:
-        CFBundleShortVersionString: "1.1.2"
-        CFBundleVersion: "3"
+        CFBundleShortVersionString: "1.1.3"
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIStatusBarHidden: true

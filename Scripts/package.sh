@@ -16,7 +16,7 @@ plist="$app/Info.plist"
 plutil -lint "$plist"
 readkey() { plutil -extract "$1" raw -o - "$plist"; }
 test "$(readkey CFBundleIdentifier)" = com.medalightrt.app
-test "$(readkey CFBundleShortVersionString)" = 1.1.2
+test "$(readkey CFBundleShortVersionString)" = 1.1.3
 test "$(readkey MinimumOSVersion)" = 18.0
 test "$(readkey CFBundleExecutable)" = MedalightRT
 test "$(readkey DTPlatformName)" = iphoneos
