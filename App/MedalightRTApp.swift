@@ -65,13 +65,15 @@ private struct Root: View {
     @State private var custom = false
     @State private var peaceful = false
     @State private var validation = false
+    private var previewing: Bool { game.panel == .settings && game.world != nil }
     var body: some View {
         ZStack {
             LinearGradient(colors:[Color(red:0.045,green:0.11,blue:0.16),Color(red:0.07,green:0.24,blue:0.26)],
                            startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
             if game.world == nil { WorldBackdrop() }
             if game.world != nil {
-                MetalView(game:game).id(game.session).ignoresSafeArea()
+                MetalView(game:game,preview:previewing && game.active && game.suspension == nil ?
+                    SIMD2<Float>(game.options.sharpening,game.options.contrast) : nil).id(game.session).ignoresSafeArea()
                 if !game.paused && !game.measuring {
                     PlayKeyboard(game:game).frame(width:1,height:1)
                 }
@@ -113,7 +115,7 @@ private struct Root: View {
                 }
             }
             else {
-                if game.world != nil { Color.black.opacity(0.18).ignoresSafeArea() }
+                if game.world != nil && !previewing { Color.black.opacity(0.18).ignoresSafeArea() }
                 VStack(spacing:8) {
                     if game.panel != .worlds && game.panel != .pause {
                         HStack {
@@ -142,7 +144,7 @@ private struct Root: View {
                     }
                     if !game.status.isEmpty { Text(game.status).font(.caption).foregroundStyle(.yellow).lineLimit(3) }
                 }
-                .padding(16).frame(maxWidth:960)
+                .padding(16).frame(maxWidth:previewing ? 440 : 960)
                 .background {
                     if game.panel != .worlds {
                         RoundedRectangle(cornerRadius:26,style:.continuous).fill(.thinMaterial)
@@ -150,6 +152,7 @@ private struct Root: View {
                     }
                 }
                 .padding(10).buttonStyle(.bordered).tint(mint)
+                .frame(maxWidth:.infinity,alignment:previewing ? .leading : .center)
                 .disabled(game.loading || (game.panel == .worlds && game.saving))
                 if game.loading { ProgressView().padding().background(.regularMaterial,in:RoundedRectangle(cornerRadius:16)) }
             }

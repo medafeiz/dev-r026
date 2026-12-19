@@ -41,3 +41,6 @@ WIP from c4c6fc8 in build/lighting on codex/iphone-v1.1.2. Recovery tag backup/p
 Output increment on c4c6fc8. Options, SettingsPanel, MetalRenderer, Reconstruction, app and package version, Tests/main.swift. Diff, both presentation bindings and monotonic SDR contrast sweep passed locally. Swift round trips pending CI. Next change transport and atmosphere, then build.
 
 Transport WIP on 5463d11. Core Climate, Lighting, World, MetalRenderer, Surface, Transport, Reconstruction, Tests/main.swift. Previous passing IPA remains CP4. git diff --check passed. CI next via git push origin HEAD and gh workflow run build.yml --ref codex/iphone-v1.1.2. Verify portable suite, SDK compilation, iPhone smoke, archive and hashes by run. Compare T04, T07, T08 and T15 on phone. Risk from extra visible-face rays, fixed sampling patterns and matching old worlds. B03 still open.
+
+724d2dc pushed. Run 50415293376 in progress. Live preview follow-up in MetalRenderer, MedalightRTApp, SimulatorCheck and smoke.sh. Reuse latest output during paused adjustment, avoid simulation, frame counters and transaction commits. Validate persistence in simulator. Last verified IPA still CP4.
+Run 50415293376 portable, device compilation and packaging passed. Preview diff and smoke markers checked. Simulator in progress.

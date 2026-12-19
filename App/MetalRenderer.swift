@@ -4,6 +4,7 @@ import simd
 
 struct MetalView: UIViewRepresentable {
     let game: Game
+    let preview: SIMD2<Float>?
     func makeCoordinator() -> Renderer { Renderer(game) }
     func makeUIView(context: Context) -> MTKView {
         let v = MTKView(frame:.zero,device:game.device)
@@ -18,7 +19,13 @@ struct MetalView: UIViewRepresentable {
         context.coordinator.prepare()
         return v
     }
-    func updateUIView(_ view: MTKView, context: Context) { view.isPaused = game.paused }
+    func updateUIView(_ view: MTKView, context: Context) {
+        view.isPaused = game.paused
+        if context.coordinator.preview != preview {
+            context.coordinator.preview = preview
+            if preview != nil { view.draw() }
+        }
+    }
 }
 
 private struct Frame {
@@ -396,6 +403,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var previousTargets: Targets?
     private var outstanding = 0
     private var staging: UUID?
+    fileprivate var preview: SIMD2<Float>?
     private var pending: MTLTexture?
     private var waiting = DrawableWait()
     private var previous: Frame?
@@ -698,13 +706,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         cb.commit()
     }
 
-    private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, _ frame: Frame,generated: Bool) throws {
+    private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, _ frame: Frame,generated: Bool,previewOnly: Bool = false) throws {
         #if targetEnvironment(simulator)
         let candidate = smoke.missDrawable(game) ? nil : view.currentDrawable
         #else
         let candidate = view.currentDrawable
         #endif
         guard let drawable = candidate else {
+            if previewOnly { return }
             metrics.unavailable()
             if waiting.missed(CACurrentMediaTime()) { throw RenderFailure("Display drawable unavailable") }
             // Retry a real frame without re-encoding it. If an interpolated
@@ -712,7 +721,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             if !generated { pending = texture }
             return
         }
-        waiting = DrawableWait()
+        if !previewOnly { waiting = DrawableWait() }
         let cmd = try checked(p.queue.makeCommandBuffer(),"Display command buffer unavailable")
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = drawable.texture
@@ -736,6 +745,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:72)
         }
         encoder.endEncoding()
+        if previewOnly {
+            // Same queue as the last upscale. No history, counters or settings commit.
+            cmd.present(drawable)
+            cmd.commit()
+            return
+        }
         #if !targetEnvironment(simulator)
         let epoch = measurementEpoch
         drawable.addPresentedHandler { [weak self] frame in
@@ -753,6 +768,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         submit(cmd,3)
     }
     func draw(in view: MTKView) {
+        if preview != nil, game.panel == .settings, game.active, game.suspension == nil,
+           let p = gpu, let t = buffers, let frame = previous, index>0 {
+            let actual = t.output[((index-1)%2)%t.output.count]
+            // A missed preview can be retried on the next slider change.
+            try? present(actual,view,p,frame,generated:false,previewOnly:true)
+            return
+        }
         if gpu == nil && !game.paused { prepare(); return }
         guard !game.paused, let world = game.world, let p = gpu, let device = game.device,
               view.bounds.height>0, view.bounds.width>0 else { return }
