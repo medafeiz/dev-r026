@@ -415,6 +415,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var renderedOptions: Options?
     private var previewLight: SIMD2<Float>?
     private var previewBusy = false
+    private var nextPreview = 0.0
     private var pending: MTLTexture?
     private var waiting = DrawableWait()
     private var previous: Frame?
@@ -783,12 +784,28 @@ final class Renderer: NSObject, MTKViewDelegate {
            let p = gpu, let t = buffers, let frame = previous, index>0 {
             let slot = (index-1)%2
             let actual = t.output[slot%t.output.count]
+            #if canImport(MetalFX)
+            let rawPreview = t.size.mode != .off && !t.scaled
+            #else
+            let rawPreview = t.size.mode != .off
+            #endif
             let requested = SIMD2(game.options.nightBrightness,game.options.intensity)
             if requested != previewLight, let world = game.world, var options = renderedOptions, var camera = renderedCamera,
                !game.measuring, !game.pressure, ProcessInfo.processInfo.thermalState != .critical {
                 // Reuse the last valid scene and targets. Never tick gameplay or
                 // apply pending layout/RT changes while dragging a light control.
                 guard !previewBusy else { return }
+                let now = CACurrentMediaTime()
+                if now < nextPreview {
+                    previewBusy = true
+                    DispatchQueue.main.asyncAfter(deadline:.now()+(nextPreview-now)) { [weak self, weak view] in
+                        guard let self else { return }
+                        self.previewBusy = false
+                        if self.preview != nil && self.game.panel == .settings { view?.draw() }
+                    }
+                    return
+                }
+                nextPreview = now+1.0/20
                 #if !targetEnvironment(simulator)
                 if options.rt && p.geometry.scene == nil { return }
                 #endif
@@ -802,8 +819,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 do {
                     let cmd = try checked(p.queue.makeCommandBuffer())
                     try encode(p,t,cmd,options,lit,slot,world.lights)
+                    #if canImport(MetalFX)
                     camera.reset = true
                     if t.scaled { t.upscale(cmd,camera,slot) }
+                    #endif
                     previewBusy = true
                     previewLight = requested
                     cmd.addCompletedHandler { [weak self, weak view] command in
@@ -819,13 +838,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                         }
                     }
                     cmd.commit()
-                    try present(t.size.mode == .off || t.scaled ? actual : t.raw,view,p,lit,generated:false,previewOnly:true)
+                    try present(rawPreview ? t.raw : actual,view,p,lit,generated:false,previewOnly:true)
                 } catch { previewLight = nil }
                 return
             }
             // A missed preview can be retried on the next slider change.
             let relit = renderedOptions.map { requested != SIMD2($0.nightBrightness,$0.intensity) } ?? false
-            try? present(relit && !t.scaled && t.size.mode != .off && previewLight == requested ? t.raw : actual,
+            try? present(relit && rawPreview && previewLight == requested ? t.raw : actual,
                          view,p,frame,generated:false,previewOnly:true)
             return
         }

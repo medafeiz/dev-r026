@@ -194,6 +194,7 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
         // The visible-normal PDF cancels the outgoing Smith factor
         // and reflection Jacobian. Remaining throughput is bounded.
         throughput*=fresnel(f0(s),vh)*smith(nl,alpha*alpha);
+        if(peak(throughput)<=0) break;
         Hit hit=trace(scene,atlas,s.p,wi,f.spec.w);
         if(!hit.code) { sum+=throughput*skyAt(s.p,wi,f,true); break; }
         wo=-wi;
@@ -231,7 +232,7 @@ kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
                     constant Emitter *lights [[buffer(3)]],
                     device atomic_uint *map [[buffer(2)]],texture2d_array<float> tex [[texture(0)]],
                     sampler smp [[sampler(0)]],uint2 tid [[thread_position_in_grid]]) {
-    if(f.sun.y<0.1) return;
+    if(f.sun.w<=0 || f.sun.y<0.1) return;
     Atlas atlas={tex,smp,lights,faces,windField(f)};
     uint seed=tid.x+tid.y*512+uint(f.params.x)*101u;
     float2 offset=(float2(tid)+float2(rnd(seed),0.5)-256)/8;
@@ -241,6 +242,8 @@ kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
     for(int i=0;i<=int(f.limits.z);i++) {
         Hit h=trace(scene,atlas,p,d,126);
         if(!h.code) return;
+        // No deposit is possible until a photon crosses a medium.
+        if(i==0 && !clearBlock((h.code>>3u)&255u)) return;
         weight*=exp(-absorption(m)*h.t);
         Surface s=material(h,-d,atlas,f);
         if(!clearBlock(s.id)) {

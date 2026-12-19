@@ -410,6 +410,7 @@ static inline float cloudShadow(float3 p,constant Frame &f) {
     return exp(-optical*dt*0.086f);
 }
 static inline float3 incoming(float3 p,constant Frame &f) {
+    if(f.sun.w<=0) return 0;
     return sunlight(f)*cloudShadow(p,f);
 }
 // Single-scattering slab with wavelength-dependent Rayleigh extinction,
@@ -454,6 +455,7 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
         }
     }
     if(f.sky.x<0.5f || abs(d.y)<0.001f) return color;
+    if(f.sun.w<=0 && f.weather.w<=0 && peak(color)<=0) return color;
     float t0=(137-origin.y)/d.y, t1=(175-origin.y)/d.y;
     float start=max(0.f,min(t0,t1)), end=min(1500.f,max(t0,t1));
     if(end<=start) return color;
