@@ -333,7 +333,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         float4 diffuseConfig=f.gi;
         diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
         float z=depth.read(tid);
-        float3 cameraWeight=exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
+        float4 volume=cloudSegment(f.eye.xyz,d,h.t,f);
+        float3 cameraWeight=volume.a*exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
         uint m=uint(f.medium.z);
         uint next=dot(d,s.axis)<0 ? s.id : s.outside;
@@ -380,7 +381,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             }
             else c+=s.color*(0.12f*f.sky.w);
         }
-        c=finish(c,h,d,f,shadow);
+        c=volume.rgb+volume.a*finish(c,h,d,f,shadow);
     } else { c=haze(skyLight(d,f,true),uint(f.medium.z),18,f); }
     raw.write(float4(clamp(c,0.f,64.f),float(mask)),tid);
     gi.write(clamp(g,0.f,64.f),tid);

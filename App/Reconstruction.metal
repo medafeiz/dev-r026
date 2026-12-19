@@ -91,7 +91,8 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
             c+=(1-F)*(1-s.opacity)*haze(transmitted,s.id,thickness,f);
             c+=F*skyLight(reflect(d,s.n),f,false);
         }
-        c=finish(c,h,d,f,shadow);
+        float4 volume=cloudSegment(f.eye.xyz,d,h.t,f);
+        c=volume.rgb+volume.a*finish(c,h,d,f,shadow);
     } else c=haze(skyLight(d,f,true),uint(f.medium.z),18,f);
     raw.write(float4(c,0),tid);
 }
@@ -199,7 +200,7 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
         all(outputContrast(float3(0),1.3f)==0) && all(outputContrast(float3(2),0.7f)==2);
     float cell=weatherCell(float2(float(tid)*137.f,-81.f));
     bool profileOK=cell>=0 && cell<=1 && cloudProfile(0.f,cell)==0 && cloudProfile(1.f,cell)==0 &&
-        cloudProfile(0.6f,1.f)>0 && cloudProfile(0.6f,0.f)==0 && cloudProfile(0.31f,0.f)>0;
+        cloudProfile(0.88f,1.f)>0 && cloudProfile(0.1f,1.f)>0 && cloudProfile(0.1f,0.f)==0 && cloudProfile(0.6f,0.f)==0 && cloudProfile(0.31f,0.f)>0;
     counts[80+tid]=uint4(media,cutouts,uint(exposed),uint(stable && profileOK));
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);

@@ -374,14 +374,16 @@ static inline float weatherCell(float2 xz) {
                mix(hashCloud(i+float3(0,1,0)),hashCloud(i+float3(1,1,0)),a.x),a.y);
 }
 static inline float cloudProfile(float height,float mass) {
-    float base=0.24f*(1-mass);
-    float h=(height-base)/(0.24f+0.76f*mass);
-    return smoothstep(0.f,0.15f,h)*(1-smoothstep(0.42f,1.f,h));
+    float base=0.19f*(1-mass);
+    float h=(height-base)/(0.22f+0.78f*mass);
+    return smoothstep(0.f,0.14f,h)*(1-smoothstep(0.45f,1.f,h));
 }
-// A finite, advected world-space density field. Cheap samples for optical
-// depth and additional erosion detail only along the view ray.
-static inline float cloud(float3 p,constant Frame &f,bool detail) {
-    float h=(p.y-137.f)/38.f;
+static inline float2 cloudBounds(constant Frame &f) {
+    return f.sky.x<1.5f ? float2(137,175) : float2(120,248);
+}
+static inline float cloud(float3 p,constant Frame &f,float detail) {
+    float2 bounds=cloudBounds(f);
+    float h=(p.y-bounds.x)/(bounds.y-bounds.x);
     if(h<=0 || h>=1 || f.sky.x<0.5f) return 0;
     p.xz+=f.sky.z*float2(0.91,0.28);
     float cover=f.weather.x;
@@ -390,24 +392,25 @@ static inline float cloud(float3 p,constant Frame &f,bool detail) {
         return step(1.12f-cover,hashCloud(cell))*step(0.21f,h)*step(h,0.73f);
     }
     float field=weatherCell(p.xz);
-    float mass=smoothstep(0.24f,0.86f,field+0.32f*(cover-0.5f));
+    float mass=smoothstep(0.29f,0.84f,field+0.29f*(cover-0.5f));
     float profile=cloudProfile(h,mass);
-    if(profile<=0) return 0;
-    float3 q=p*float3(0.016,0.033,0.016);
-    float shape=noise3(q)+0.74f*cover-0.63f+(field-0.5f)*0.68f-(1-profile)*0.54f;
-    // The detail octave can add at most 0.16. Skip only guaranteed empty samples.
+    if(profile<=0 || field+0.48f*cover<0.36f) return 0;
+    float3 q=p*(1.f/64.f);
+    float shape=noise3(q)+0.48f*cover-0.76f+(field-0.5f)*0.54f-(1-profile)*0.39f;
     if(shape<=-0.21f) return 0;
-    if(detail) shape+=0.32f*(noise3(q*3.4f+9.f)-0.5f);
-    return smoothstep(-0.05f,0.31f,shape)*profile*mix(0.38f,1.18f,mass);
+    if(detail>0) shape+=detail*0.32f*(noise3(q*3.4f+9.f)-0.5f);
+    return smoothstep(-0.05f,0.28f,shape)*profile*mix(0.55f,1.f,mass)
+           *smoothstep(0.36f,0.49f,field+0.48f*cover);
 }
 static inline float cloudShadow(float3 p,constant Frame &f) {
-    if(f.sky.x==0 || p.y>=175 || f.sun.y<0.025f) return 1;
-    float y=max(p.y,137.f);
-    float dt=(175-y)/(3*max(0.09f,f.sun.y));
+    float2 bounds=cloudBounds(f);
+    if(f.sky.x==0 || p.y>=bounds.y || f.sun.y<0.025f) return 1;
+    float y=max(p.y,bounds.x);
+    float dt=(bounds.y-y)/(3*max(0.09f,f.sun.y));
     float3 start=p+f.sun.xyz*((y-p.y)/f.sun.y);
     float optical=0;
-    for(int i=0;i<3;i++) optical+=cloud(start+f.sun.xyz*((i+0.5f)*dt),f,false);
-    return exp(-optical*dt*0.086f);
+    for(int i=0;i<3;i++) optical+=cloud(start+f.sun.xyz*((i+0.5f)*dt),f,0.f);
+    return exp(-optical*dt*(f.sky.x<1.5f ? 0.086f : 0.044f));
 }
 static inline float3 incoming(float3 p,constant Frame &f) {
     if(f.sun.w<=0) return 0;
@@ -432,6 +435,48 @@ static inline float3 atmosphere(float3 d,constant Frame &f) {
     color=mix(color,float3(dot(color,float3(0.28,0.55,0.17))),f.weather.y*0.62f);
     return color+f.weather.w*float3(0.6,0.76,1.1);
 }
+// Premultiplied in-scattering and remaining visibility up to the first hit.
+static inline float4 cloudSegment(float3 origin,float3 d,float reach,constant Frame &f) {
+    float4 clearPath=float4(0,0,0,1);
+    float2 bounds=cloudBounds(f);
+    if(f.sky.x<0.5f || max(origin.y,origin.y+d.y*reach)<=bounds.x ||
+       min(origin.y,origin.y+d.y*reach)>=bounds.y) return clearPath;
+    float start=0, end=reach;
+    if(abs(d.y)>0.000001f) {
+        float2 t=(bounds-origin.y)/d.y;
+        start=max(0.f,min(t.x,t.y));
+        end=min(reach,max(t.x,t.y));
+    }
+    if(end<=start) return clearPath;
+    bool voxel=f.sky.x<1.5f;
+    int samples=voxel ? 8 : 12;
+    float span=end-start;
+    float bias=voxel ? 0.f : 0.96f*smoothstep(150.f,800.f,span);
+    float3 light=0;
+    float trans=1, t=start;
+    float3 source=sunlight(f)*(phaseHG(dot(d,f.sun.xyz),0.65f)+0.085f);
+    for(int i=0;i<samples && trans>0.012f;i++) {
+        float u=float(i+1)/float(samples);
+        float next=start+span*mix(u,u*u,bias);
+        float dt=next-t;
+        float distanceAlong=t+0.5f*dt;
+        t=next;
+        float3 p=origin+d*distanceAlong;
+        float density=cloud(p,f,1-smoothstep(360.f,540.f,distanceAlong));
+        if(density<0.005f) continue;
+        float3 scattered=0;
+        if(f.sun.w>0) {
+            float nearD=cloud(p+f.sun.xyz*6.f,f,0.f);
+            float farD=cloud(p+f.sun.xyz*(voxel ? 13.f : 29.f),f,0.f);
+            float tau=nearD*0.94f+farD*2.1f;
+            scattered=source*exp(-tau)+sunlight(f)*(0.023f*exp(-0.42f*tau));
+        }
+        float extinction=1-exp(-density*dt*(voxel ? 0.9f : 0.078f));
+        light+=trans*extinction*(scattered+f.weather.w);
+        trans*=1-extinction;
+    }
+    return mix(float4(light,trans),clearPath,smoothstep(400.f,1500.f,start));
+}
 static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
     float3 color=atmosphere(d,f);
     if(!disc) return color;
@@ -454,28 +499,8 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
             color=mix(color,moon*f.atmosphere.w+foreground,1-smoothstep(0.93f,1.05f,mm));
         }
     }
-    if(f.sky.x<0.5f || abs(d.y)<0.001f) return color;
-    if(f.sun.w<=0 && f.weather.w<=0 && peak(color)<=0) return color;
-    float t0=(137-origin.y)/d.y, t1=(175-origin.y)/d.y;
-    float start=max(0.f,min(t0,t1)), end=min(1500.f,max(t0,t1));
-    if(end<=start) return color;
-    int samples=f.sky.x<1.5f ? 8 : 12;
-    float stepLength=(end-start)/float(samples);
-    float3 light=0;
-    float trans=1;
-    float3 source=sunlight(f)*(phaseHG(dot(d,f.sun.xyz),0.65f)+0.085f);
-    for(int i=0;i<samples && trans>0.012f;i++) {
-        float3 p=origin+d*(start+(i+0.5f)*stepLength);
-        float density=cloud(p,f,true);
-        if(density<0.005f) continue;
-        float selfTau=cloud(p+f.sun.xyz*5.f,f,false)+cloud(p+f.sun.xyz*13.f,f,false);
-        float sunTrans=exp(-selfTau*1.2f);
-        float extinction=1-exp(-density*stepLength*(f.sky.x<1.5f ? 0.9f : 0.117f));
-        float3 scattered=source*sunTrans;
-        light+=trans*extinction*(scattered+f.weather.w);
-        trans*=1-extinction;
-    }
-    return mix(light+trans*color,color,smoothstep(400.f,1500.f,start));
+    float4 volume=cloudSegment(origin,d,1500.f,f);
+    return volume.rgb+volume.a*color;
 }
 // Diffuse misses see the sky hemisphere, without the solar lobe or cloud march.
 static inline float3 diffuseSky(float3 d,constant Frame &f) {
