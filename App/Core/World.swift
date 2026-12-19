@@ -158,6 +158,11 @@ final class World {
     // Edits keep the previous mesh visible, so they do not reopen this gate.
     private var uploaded = Set<Tile>()
     var detailResident: Bool { !nearby.isEmpty && uploaded.count == nearby.count }
+    private var meshJobs = 0, meshSeconds = 0.0
+    var meshReport: String {
+        meshJobs == 0 ? "Mesh worker n/a" :
+            String(format:"Mesh worker wall %.2f ms across %d world jobs",1000*meshSeconds/Double(meshJobs),meshJobs)
+    }
     var ready: [(Tile,[V4])] = []
     var message = ""
     var stepped: ((Block)->Void)?
@@ -345,9 +350,13 @@ final class World {
             busy.insert(key)
             workers.addOperation { [weak self] in
                 let c = existing ?? terrain.generate(key,edits:snapshot,water:levels)
+                let begin = ProcessInfo.processInfo.systemUptime
                 let mesh = c.mesh(angles:angles)
+                let duration = ProcessInfo.processInfo.systemUptime-begin
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
+                    self.meshJobs += 1
+                    self.meshSeconds += duration
                     self.busy.remove(key)
                     guard self.nearby.contains(key), self.revision[key,default:0] == serial else { return }
                     self.chunks[key] = c

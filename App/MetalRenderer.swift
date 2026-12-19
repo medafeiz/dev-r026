@@ -1,5 +1,6 @@
 import SwiftUI
 import MetalKit
+import Darwin
 import simd
 
 struct MetalView: UIViewRepresentable {
@@ -574,6 +575,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 pass.colorAttachments[0].clearColor = MTLClearColorMake(0,0,0,0)
             }
             let e = try checked(cb.makeRenderCommandEncoder(descriptor:pass))
+            e.label = shadow ? "Shadow depth" : behind ? "Opaque depth" : "Primary visibility"
             e.setRenderPipelineState(shadow ? p.shadow : behind ? p.opaque : p.surface)
             e.setDepthStencilState(p.depth)
             e.setFragmentTexture(p.atlas,index:0)
@@ -587,6 +589,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         func run(_ pipeline: MTLComputePipelineState, _ textures: [MTLTexture?],
                  ray: Bool = false, photons: Bool = false) throws {
             let enc = try checked(cb.makeComputeCommandEncoder())
+            enc.label = ray ? (photons ? "Photons" : "Direct, GI, glossy, transmission and clouds") :
+                pipeline === p.post ? "Postprocess" : pipeline === p.guides ? "Denoise guides" :
+                pipeline === p.raster ? "Raster lighting" : "Temporal resolve"
             enc.setComputePipelineState(pipeline)
             enc.setBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
             if ray || pipeline === p.raster || pipeline === p.guides {
@@ -685,9 +690,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         let submittedView = game.cut
         #endif
         outstanding += 1
+        let queued = CACurrentMediaTime()
         cb.addCompletedHandler { [weak self, retained = buffers] command in
             _ = retained
-            let elapsed = (command.gpuEndTime-command.gpuStartTime)*1000
+            let begin = command.gpuStartTime, end = command.gpuEndTime
+            let elapsed = (end-begin)*1000
             let reason = command.error?.localizedDescription
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -710,6 +717,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
                 #endif
                 guard self.measurementEpoch == epoch else { return }
+                self.metrics.gpuWindow(start:begin,end:end)
+                if stage == 0 { self.metrics.timing(12,(begin-queued)*1000) }
                 self.metrics.timing(stage,elapsed)
                 switch stage {
                 case 0: self.gpuMS = elapsed; self.rendered += 1
@@ -723,11 +732,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     private func present(_ texture: MTLTexture, _ view: MTKView, _ p: Pipelines, _ frame: Frame,generated: Bool,previewOnly: Bool = false) throws {
+        let acquisition = CACurrentMediaTime()
         #if targetEnvironment(simulator)
         let candidate = smoke.missDrawable(game) ? nil : view.currentDrawable
         #else
         let candidate = view.currentDrawable
         #endif
+        metrics.timing(7,(CACurrentMediaTime()-acquisition)*1000)
         guard let drawable = candidate else {
             if previewOnly { return }
             metrics.unavailable()
@@ -857,6 +868,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard !game.paused, let world = game.world, let p = gpu, let device = game.device,
               view.bounds.height>0, view.bounds.width>0 else { return }
         let now = CACurrentMediaTime()
+        let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         if lastCut != game.cut { waiting = DrawableWait() }
         if staging != game.change?.id {
             guard outstanding == 0 else { return }
@@ -878,6 +890,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             game.suspend("Critical temperature. Cooling down.",seconds:5)
             return
         }
+        let simulationStart = CACurrentMediaTime()
         // Tick independently of the rendered FPS cap, interpolation and GPU back pressure.
         world.simulationChunks = plan.options.detail.simulation
         world.aimOffset = Reticle(game.hud[.crosshair],width:Float(view.bounds.width),
@@ -897,6 +910,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 }
             }
         }
+        metrics.timing(8,(CACurrentMediaTime()-simulationStart)*1000)
         if let frame = pending, let previous, lastCut == game.cut {
             pending = nil
             do { try present(frame,view,p,previous,generated:false) }
@@ -956,7 +970,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                 world.save.player = CameraProbe.fieldPose(elapsed)
                 world.save.climate?.elapsed = elapsed
             }
+            let streamStart = CACurrentMediaTime()
             world.stream(o.distance)
+            let geometryStart = CACurrentMediaTime()
+            metrics.timing(9,(geometryStart-streamStart)*1000)
             let uniformReset = lastCut != game.cut || previous == nil
             let scene = p.geometry
             let drain = o.rt && scene.fillingAcceleration
@@ -975,9 +992,12 @@ final class Renderer: NSObject, MTKViewDelegate {
                 stateForView.player = photo; eye = photo.eyes
             }
             if !drain { try scene.animate(world,eye:eye,now:world.save.climate?.elapsed ?? 0,mode:game.cameraMode) }
+            metrics.timing(10,(CACurrentMediaTime()-geometryStart)*1000)
             let cb = try checked(p.queue.makeCommandBuffer())
             #if !targetEnvironment(simulator)
+            let asStart = CACurrentMediaTime()
             let ready = try scene.update(cb,enabled:o.rt)
+            metrics.timing(11,(CACurrentMediaTime()-asStart)*1000)
             if o.rt && !ready {
                 submit(cb,4)
                 return
@@ -1062,9 +1082,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             #else
             try present(actual,view,p,uniform,generated:false)
             #endif
-            cpuMS = (CACurrentMediaTime()-now)*1000
+            let wallMS = (CACurrentMediaTime()-now)*1000
+            cpuMS = max(0,Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID))-Double(cpuStart))/1e6
             metrics.record(uniformReset || warmed ? 0 : interval*1000,bytes:device.currentAllocatedSize,uploaded:uploadKey != nil)
-            metrics.timing(5,cpuMS)
+            metrics.timing(5,wallMS)
+            metrics.timing(6,cpuMS)
+            metrics.timing(14,max(0,wallMS-cpuMS))
             if !uniformReset { metrics.heat(interval*1000,state == .serious) }
             clock.submitted(now)
             lastCut = game.cut
@@ -1120,7 +1143,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     #if targetEnvironment(simulator)
                     let counters = "Rendered \(rendered) in \(elapsed) s · presentation counters unavailable"
                     #else
-                    let counters = "Rendered \(rendered) · presented \(shown) · generated presented \(generated) in \(elapsed) s\n"+metrics.displaySummary+"\n"+scene.buildReport
+                    let counters = "Rendered \(rendered) · presented \(shown) · generated presented \(generated) in \(elapsed) s\n"+metrics.displaySummary+"\n"+scene.buildReport+" · "+world.meshReport
                     #endif
                     game.record(game.stats+"\n"+counters+"\n"+metrics.summary+"\n"+metrics.timings+"\n"+game.warning)
                 }

@@ -4,13 +4,13 @@ An offline creative voxel sandbox for landscape iPhone, built in Swift, SwiftUI 
 
 ## Get the unsigned build
 
-Open [device runs on medalightRT-phase1](https://github.com/medafeiz/medalightRT/actions/workflows/build.yml?query=branch%3AmedalightRT-phase1), choose a successful run at the desired commit, and download **MedalightRT-IPA**. GitHub may require sign-in. Extract the outer artifact zip once. Keep MedalightRT.ipa intact. Compare its SHA-256 with the value in the run's validation log. Run artifacts expire.
+Open [device runs on codex/iphone-v1.1.5](https://github.com/medafeiz/dev-r026/actions/workflows/build.yml?query=branch%3Acodex/iphone-v1.1.5), choose a successful run at the desired commit, and download **MedalightRT-IPA**. GitHub may require sign-in. Extract the outer artifact zip once. Keep MedalightRT.ipa intact. Compare its SHA-256 with the value in the run's validation log. Run artifacts expire.
 
 For Windows with GitHub CLI, use a new output directory for each run.
 
 ```powershell
-gh run list -R medafeiz/medalightRT -b medalightRT-phase1
-gh run download RUN_ID -R medafeiz/medalightRT -n MedalightRT-IPA -D build/RUN_ID
+gh run list -R medafeiz/dev-r026 -b codex/iphone-v1.1.5
+gh run download RUN_ID -R medafeiz/dev-r026 -n MedalightRT-IPA -D build/RUN_ID
 Get-FileHash -Algorithm SHA256 build/RUN_ID/MedalightRT.ipa
 ```
 
@@ -33,7 +33,7 @@ Choose **Create world** for seeded islands or a flat build site. A blank seed ge
 
 ## Build from source
 
-Use a clean checkout of medalightRT-phase1 on macOS. CI selects Xcode 26.3 on macos-15 with the iOS SDK, XcodeGen and the Apple Metal toolchain. Install XcodeGen with Homebrew. If `xcrun --sdk iphoneos metal -v` fails, run `xcodebuild -downloadComponent MetalToolchain`. The [device workflow](.github/workflows/build.yml) is the reference for automated tests and simulator capture.
+Use a clean checkout of codex/iphone-v1.1.5 on macOS. CI selects Xcode 26.3 on macos-15 with the iOS SDK, XcodeGen and the Apple Metal toolchain. Install XcodeGen with Homebrew. If `xcrun --sdk iphoneos metal -v` fails, run `xcodebuild -downloadComponent MetalToolchain`. The [device workflow](.github/workflows/build.yml) is the reference for automated tests and simulator capture.
 
 ```bash
 mkdir -p Config
@@ -46,7 +46,7 @@ xcodebuild -project MedalightRT.xcodeproj -scheme MedalightRT \
 bash Scripts/package.sh
 ```
 
-XcodeGen writes Config/Info.plist. Xcode compiles all Metal sources into default.metallib. Original textures and sounds are generated locally at runtime. The packaging script unpacks and verifies Payload/MedalightRT.app in a temporary directory. CI attaches build.log and validation.log under Diagnostics. Manual workflow dispatch depends on the workflow being present on the default branch. Pushes to medalightRT-phase1 use the branch workflow.
+XcodeGen writes Config/Info.plist. Xcode compiles all Metal sources into default.metallib. Original textures and sounds are generated locally at runtime. The packaging script unpacks and verifies Payload/MedalightRT.app in a temporary directory. CI attaches build.log and validation.log under Diagnostics. Manual workflow dispatch depends on the workflow being present on the default branch. Dispatch build.yml manually with the codex/iphone-v1.1.5 ref.
 
 ## Imported materials
 

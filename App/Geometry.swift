@@ -147,6 +147,13 @@ final class Geometry {
             if squared<radius*radius { model.animal(a,time:time,detailed:squared<22*22) }
         }
         guard !model.vertices.isEmpty || meshes[actors] != nil else { return }
+        // Compare the packed stream, including face codes. Never mutate storage
+        // referenced by an in-flight draw or an acceleration structure.
+        if let prior = meshes[actors], prior.count == model.vertices.count,
+           model.vertices.withUnsafeBytes({ memcmp(prior.vertices.contents(),$0.baseAddress!,$0.count) == 0 }) {
+            ranges = model.ranges
+            return
+        }
         meshes[actors] = model.vertices.isEmpty ? nil : try Batch(device,model.vertices)
         ranges = model.ranges
         invalid = true
@@ -202,6 +209,7 @@ final class Geometry {
             scratchAllocations += 1
         }
         let encoder = try checked(cb.makeAccelerationStructureCommandEncoder())
+        encoder.label = descriptor is MTLInstanceAccelerationStructureDescriptor ? "Scene TLAS" : "Mesh BLAS"
         encoder.build(accelerationStructure:target,descriptor:descriptor,scratchBuffer:work,scratchBufferOffset:0)
         encoder.endEncoding()
         builds += 1

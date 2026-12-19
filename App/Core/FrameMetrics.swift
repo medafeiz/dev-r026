@@ -29,8 +29,20 @@ struct FrameMetrics {
     private(set) var uploads = 0
     private(set) var stalls = 0
     private(set) var heatSeconds = 0.0
-    private var elapsed = [Double](repeating:0,count:6)
-    private var events = [Int](repeating:0,count:6)
+    private static let stages = ["scene","scale","FG","present","AS only","draw wall","thread CPU",
+                                 "drawable wall","simulation wall","stream wall","geometry wall","AS encode wall",
+                                 "scene queue latency","GPU gap incl zeros","off CPU"]
+    private var elapsed = [Double](repeating:0,count:FrameMetrics.stages.count)
+    private var events = [Int](repeating:0,count:FrameMetrics.stages.count)
+    private var lastEnd: Double?
+    mutating func gpuWindow(start: Double,end: Double) {
+        guard start > 0, end >= start, end.isFinite else { return }
+        if let lastEnd {
+            elapsed[13] += max(0,start-lastEnd)*1000
+            events[13] += 1
+        }
+        lastEnd = max(lastEnd ?? 0,end)
+    }
     mutating func timing(_ stage: Int,_ ms: Double) {
         guard elapsed.indices.contains(stage),ms.isFinite,ms>0 else { return }
         elapsed[stage] += ms
@@ -40,7 +52,7 @@ struct FrameMetrics {
         if serious && ms.isFinite && ms>0 { heatSeconds += ms/1000 }
     }
     var timings: String {
-        let stages = ["scene","scale","FG","present","AS only","CPU"]
+        let stages = Self.stages
         var result = [String]()
         for i in stages.indices {
             let measurement = events[i]>0 ? String(format:"%.2f",elapsed[i]/Double(events[i])) : "n/a"
