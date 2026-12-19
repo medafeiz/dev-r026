@@ -213,6 +213,7 @@ static inline float3 absorption(uint m) {
            m==11 ? float3(0.055,0.018,0.012) : float3(0);
 }
 static inline float3 haze(float3 color,uint m,float d,constant Frame &f) {
+    if(m==0) return color;
     float3 transmission=exp(-absorption(m)*d);
     return color*transmission + (m==10 ? float3(0.018,0.15,0.19)*(1-transmission)*f.sky.w : float3(0));
 }
@@ -398,8 +399,12 @@ static inline float cloud(float3 p,constant Frame &f,float detail) {
     if(profile<=0 || field+0.48f*cover<0.36f) return 0;
     float3 q=p*(1.f/64.f);
     float shape=noise3(q)+0.48f*cover-0.76f+(field-0.5f)*0.54f-(1-profile)*0.39f;
-    if(shape<=-0.21f) return 0;
-    if(detail>0) shape+=detail*0.32f*(noise3(q*3.4f+9.f)-0.5f);
+    // The detail octave can move shape by at most 0.16 * detail.
+    // Both smoothstep plateaus are constant outside that interval.
+    float excursion=0.16f*detail;
+    if(shape+excursion<=-0.05f) return 0;
+    if(detail>0 && shape-excursion<0.28f)
+        shape+=detail*0.32f*(noise3(q*3.4f+9.f)-0.5f);
     return smoothstep(-0.05f,0.28f,shape)*profile*mix(0.55f,1.f,mass)
            *smoothstep(0.36f,0.49f,field+0.48f*cover);
 }

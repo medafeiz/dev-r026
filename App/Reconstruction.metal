@@ -221,10 +221,19 @@ float4 gatherSparse(Input image,Input codes,depth2d<float> depth,uint2 tid,uint 
         int2 p=start+int2(x,y)*step;
         if(any(p<0)||any(p>=int2(image.get_width(),image.get_height()))) continue;
         uint2 q=uint2(p);
+        // Unscheduled glossy taps carry zero alpha. Reject them before
+        // fetching depth and material. Dense diffuse keeps its layer gate.
+        float4 tap=0;
+        if(glossy) {
+            tap=image.read(q);
+            if(tap.a<=0) continue;
+        }
         float oz=depth.read(q);
         if(!sameLayer(code,z,uint(codes.read(q).r),oz)) continue;
-        float4 tap=image.read(q);
-        if(tap.a<=0) continue;
+        if(!glossy) {
+            tap=image.read(q);
+            if(tap.a<=0) continue;
+        }
         float2 delta=(float2(q)-float2(tid))/float(step);
         float spatial=dot(delta,delta);
         float w=1/(1+spatial+abs(oz-z)*2000);

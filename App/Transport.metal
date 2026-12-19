@@ -31,12 +31,12 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f,flo
     uint inside=0;
     for(int i=0;i<8 && remaining>0.004;i++) {
         Hit h=trace(scene,atlas,p,d,remaining);
-        if(!h.code) return result*exp(-absorption(inside)*remaining);
+        if(!h.code) return inside==0 ? result : result*exp(-absorption(inside)*remaining);
         // trace() has already rejected holes in cutout foliage. Only media
         // can transmit light, so an opaque blocker needs no material fetch.
         if(f.effects.w<=0 || !clearBlock((h.code>>3u)&255u)) return 0;
         Surface s=material(h,-d,atlas,f);
-        result*=exp(-absorption(inside)*h.t);
+        if(inside!=0) result*=exp(-absorption(inside)*h.t);
         result*=mix(float3(1),s.color,0.35f)*(1-s.opacity);
         inside=dot(s.axis,d)<0 ? s.id : s.outside;
         remaining-=h.t;
@@ -93,23 +93,30 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
     }
     int count=primary ? int(f.effects.x) : 1;
     float3 sum=0;
+    float farVisibility=-1.f;
     for(int j=0;j<count;j++) {
         float a=rnd(seed), b=rnd(seed);
         float3 wi=direction(f.sun.xyz,mix(1.f,cos(f.effects.z),a),2*pi*b);
-        if(dot(wi,s.n)>0)
-            sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
+        if(dot(wi,s.n)<=0) continue;
+        // Evaluate once at the first facing sample. Keep consuming the same
+        // RNG pairs even when the entire outer visibility factor is zero.
+        if(farVisibility<0) {
+            // The outer ring is raster-only. Compare depths beyond the reliable
+            // ray interval so local glass and soft penumbrae retain RT visibility.
+            float edge=abs(f.effects.w)-distance(s.p.xz,f.eye.xz)-23.f;
+            float reach=clamp(edge,0.f,f.effects.y);
+            farVisibility=visibilityMap(s.p,shadow,f,reach*0.80f);
+            if(farVisibility<1 && reach>1) {
+                float outer=visibilityMap(s.p,shadow,f,reach);
+                farVisibility=mix(farVisibility,outer,0.5f);
+            }
+        }
+        if(farVisibility<=0) continue;
+        float3 visibility=shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
+        if(peak(visibility)>0) sum+=brdf(s,wo,wi)*visibility;
     }
     if(peak(sum)<=0) return c;
-    // The outer ring is raster-only. Compare depths beyond the reliable
-    // ray interval so local glass and soft penumbrae retain RT visibility.
-    float edge=abs(f.effects.w)-distance(s.p.xz,f.eye.xz)-23.f;
-    float reach=clamp(edge,0.f,f.effects.y);
-    float farVisibility=visibilityMap(s.p,shadow,f,reach*0.80f);
-    if(farVisibility<1 && reach>1) {
-        float outer=visibilityMap(s.p,shadow,f,reach);
-        farVisibility=mix(farVisibility,outer,0.5f);
-    }
-    if(farVisibility<=0) return c;
+
     return c+(diffusePath ? sunlight(f) : incoming(s.p,f))*sum*(farVisibility/float(count));
 }
 
@@ -280,8 +287,11 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
             if(dot(scatter,s.n)<0) d=scatter;
         }
         Hit hit=trace(scene,atlas,s.p,d,f.medium.w);
-        sum+=weight*haze(float3(0),m,hit.t,f);
-        weight*=exp(-absorption(m)*hit.t);
+        if(m!=0) {
+            float3 attenuation=exp(-absorption(m)*hit.t);
+            if(m==10) sum+=weight*(float3(0.018,0.15,0.19)*(1-attenuation)*f.sky.w);
+            weight*=attenuation;
+        }
         if(!hit.code) return sum+weight*skyAt(s.p,d,f,true);
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
@@ -313,7 +323,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
                      texture2d<float,access::write> modulation [[texture(7)]],sampler smp [[sampler(0)]],
                      uint2 tid [[thread_position_in_grid]]) {
     float2 uv=(float2(tid)+0.5)/float2(raw.get_width(),raw.get_height());
-    float3 p=reconstruct(uv,depth.read(tid),f);
+    float z=depth.read(tid);
+    float3 p=reconstruct(uv,z,f);
     float3 d=normalize(p-f.eye.xyz);
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
@@ -342,7 +353,6 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         c=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
         float4 diffuseConfig=f.gi;
         diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
-        float z=depth.read(tid);
         float4 volume=cloudSegment(f.eye.xyz,d,h.t,f);
         float3 cameraWeight=volume.a*exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
