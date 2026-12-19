@@ -7,6 +7,7 @@ struct Frame {
     float4 eye, sun, previous, params, gi, spec, limits, effects, medium, sky, post, grading, target, jitter, edit, lamp;
     float4 solar, moon, weather, atmosphere;
 };
+// solar.w = artistic daylight shadow strength (eclipse is applied on CPU)
 // atmosphere.w = day-blended night environment scale
 // params = frame number, history cap, reset, path
 // gi/spec = bounces, samples, divisor, range
@@ -506,7 +507,10 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
 static inline float3 diffuseSky(float3 d,constant Frame &f) {
     float horizon=smoothstep(-0.04f,0.22f,d.y);
     float3 sky=mix(float3(0.18,0.20,0.23),float3(0.075,0.13,0.22),saturate(d.y));
-    return horizon*(sky*f.sky.w+f.weather.w*float3(0.6,0.76,1.1));
+    // Limit only the analytic daytime sky estimate, strongest near the
+    // horizon where finite GI rays can miss distant blockers.
+    float fill=1-f.solar.w*f.atmosphere.z*mix(0.82f,0.48f,saturate(d.y));
+    return horizon*(sky*(fill*f.sky.w)+f.weather.w*float3(0.6,0.76,1.1));
 }
 static inline float3 skyLight(float3 d,constant Frame &f,bool disc) {
     return skyAt(f.eye.xyz,d,f,disc);

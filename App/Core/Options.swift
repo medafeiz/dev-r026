@@ -33,6 +33,11 @@ struct Options: Codable, Equatable {
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0
     // Optional storage keeps pre-1.1.2 options and named looks decodable.
     var nightAmount: Float?
+    var shadowAmount: Float?
+    var shadowStrength: Float {
+        get { shadowAmount ?? 0.8 }
+        set { shadowAmount = limited(newValue,0,1) }
+    }
     var nightBrightness: Float {
         get { nightAmount ?? 0.25 }
         set { nightAmount = limited(newValue,0,1) }
@@ -62,8 +67,8 @@ struct Options: Codable, Equatable {
             o.rt = false; o.output = 720; o.distance = 3; o.bloom = false; o.clouds = 0
             o.scaling = .off; o.quality = .native
         case .medium:
-            o.output = 720; o.giDiv = 4; o.specDiv = 4
-        case .high, .custom: break
+            o.output = 720; o.giDiv = 4; o.specDiv = 4; o.clouds = 2
+        case .high, .custom: o.clouds = 2
         case .ultra:
             o.specBounces = 2; o.shadowSPP = 2; o.giDiv = 1; o.distance = 6
             o.quality = .balanced; o.scaling = .temporal; o.fog = true; o.clouds = 2
@@ -82,7 +87,7 @@ struct Options: Codable, Equatable {
               [1,2,4,8].contains(o.aniso), (50...110).contains(o.fov), (0.3...3).contains(o.sensitivity),
               (0.7...1.4).contains(o.size), (0...64).contains(o.history), (0...1).contains(o.cutoff),
               (0...4).contains(o.intensity), (0...5).contains(o.sunSize), (0.1...10).contains(o.radius),
-              (0...1).contains(o.nightBrightness), (0...1).contains(o.sharpening), (0.7...1.3).contains(o.contrast),
+              (0...1).contains(o.shadowStrength), (0...1).contains(o.nightBrightness), (0...1).contains(o.sharpening), (0.7...1.3).contains(o.contrast),
               (0.1...8).contains(o.exposure), [o.giRange,o.specRange,o.shadowRange].allSatisfy({ (1...256).contains($0) }),
               [o.caustics,o.clouds,o.tone].allSatisfy({ (0...2).contains($0) }) else { return .profile(.low) }
         // Retain other choices from legacy transport settings.

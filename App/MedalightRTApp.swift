@@ -73,7 +73,7 @@ private struct Root: View {
             if game.world == nil { WorldBackdrop() }
             if game.world != nil {
                 MetalView(game:game,preview:previewing && game.active && game.suspension == nil ?
-                    V4(game.options.sharpening,game.options.contrast,game.options.nightBrightness,game.options.intensity) : nil).id(game.session).ignoresSafeArea()
+                    [game.options.sharpening,game.options.contrast,game.options.nightBrightness,game.options.intensity,game.options.shadowStrength] : nil).id(game.session).ignoresSafeArea()
                 if !game.paused && !game.measuring {
                     PlayKeyboard(game:game).frame(width:1,height:1)
                 }
@@ -121,7 +121,7 @@ private struct Root: View {
                         HStack {
                             Button(game.panel == .settings && game.world != nil ? "Apply & resume" : "Back",systemImage:"chevron.left") { back() }
                             Spacer()
-                            Text("MEDALIGHT  /  1.1.3").font(.caption.bold()).tracking(2)
+                            Text("MEDALIGHT  /  1.1.4").font(.caption.bold()).tracking(2)
                         }
                     }
                     switch game.panel {
@@ -204,7 +204,7 @@ private struct Root: View {
         VStack(alignment:.leading,spacing:12) {
             HStack(spacing:10) {
                 Image(systemName:"cube.transparent.fill").font(.title).accessibilityHidden(true)
-                Text("EDITION   /   1.1.3").tracking(2).font(.caption.bold())
+                Text("EDITION   /   1.1.4").tracking(2).font(.caption.bold())
             }.foregroundStyle(mint)
             Text("MedalightRT").font(.system(size:40,weight:.black,design:.rounded))
                 .lineLimit(1).minimumScaleFactor(0.55).shadow(color:.black.opacity(0.6),radius:6)

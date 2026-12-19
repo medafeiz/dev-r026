@@ -151,6 +151,8 @@ struct SettingsPanel: View {
                 }
             }
             DisclosureGroup("Shadows & occlusion") {
+                percent("Shadow Strength",\.shadowStrength,1)
+                Text("Artistic control for daylight sky fill. Direct sunlight and lamps are unchanged.").font(.caption)
                 toggle("Ray-traced shadows",\.shadows)
                 if o.shadows {
                     count("Shadow samples",\.shadowSPP,1...8)

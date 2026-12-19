@@ -685,6 +685,12 @@ do {
     let oldData = try JSONEncoder().encode(look)
     precondition(Options.restore(oldData).contrast == 1 && Options.restore(oldData).sharpening == 0.22)
     precondition(Options.restore(oldData).environmentScale(day:0) == 1)
+    precondition(Options.restore(oldData).shadowStrength == 0.8)
+    look.shadowStrength = -1
+    precondition(look.shadowStrength == 0)
+    look.shadowStrength = 2
+    precondition(look.shadowStrength == 1)
+    look.shadowStrength = 0.67
     look.nightBrightness = 1
     precondition(look.environmentScale(day:0) == 4 && look.environmentScale(day:1) == 1)
     look.nightBrightness = 0

@@ -50,6 +50,7 @@ final class SimulatorCheck {
             game.options.sharpening = pass == 1 ? 0 : 0.35
             game.options.contrast = pass == 1 ? 1 : 1.08
             game.options.nightBrightness = pass == 1 ? 1 : 0
+            game.options.shadowStrength = pass == 1 ? 0 : 0.65
             game.options.intensity = pass == 1 ? 0 : 3
             game.options.linear.toggle()
             game.applyOptions()
@@ -58,7 +59,7 @@ final class SimulatorCheck {
             if beforeFailure == nil {
                 let saved = Options.restore(UserDefaults.standard.data(forKey:"options"))
                 guard saved.sharpening == 0.35, saved.contrast == 1.08,
-                      saved.nightBrightness == 0, saved.intensity == 3 else {
+                      saved.shadowStrength == 0.65, saved.nightBrightness == 0, saved.intensity == 3 else {
                     game.record("T03 output settings persistence failed"); pass = 6; return
                 }
                 game.record("T03 output adjustments persisted "+token)
@@ -66,6 +67,7 @@ final class SimulatorCheck {
                 game.pause(); game.editOptions()
                 game.options.output = 1080; game.options.linear.toggle()
                 game.options.sharpening = 1; game.options.contrast = 0.7
+                game.options.shadowStrength = 1
                 game.options.nightBrightness = 1; game.options.intensity = 1
                 injectFailure = true
                 game.applyOptions()
