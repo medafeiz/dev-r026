@@ -65,6 +65,32 @@ func verifyLab() throws {
 }
 try verifyLab()
 
+// T15 is a settings round trip and policy check only. No simulated FPS.
+do {
+    var locked = Options.profile(.custom)
+    locked.output = 1080; locked.scaling = .temporal; locked.quality = .ultra
+    locked.fps = 30; locked.interpolate = true; locked.hdr = true
+    locked.distance = 4; locked.simulationChunks = 4; locked.rayChunks = 4; locked.horizonChunks = 8
+    locked.rt = true; locked.path = false; locked.gi = true; locked.bounces = 2
+    locked.giSPP = 1; locked.peripheralGI = true; locked.giDiv = 4; locked.giRange = 5
+    locked.intensity = 3; locked.history = 0
+    locked.reflections = true; locked.specBounces = 1; locked.specSPP = 0.25
+    locked.specDiv = 1; locked.specRange = 12
+    locked.transmission = true; locked.interfaces = 3; locked.caustics = 0
+    locked.shadowStrength = 1; locked.shadows = true; locked.shadowSPP = 1
+    locked.shadowRange = 64; locked.sunSize = 5; locked.colored = true
+    let restored = Options.restore(try JSONEncoder().encode(locked))
+    var scheduler = RenderPolicy()
+    let plan = scheduler.plan(restored,hardware:true,interpolation:true,display:120,
+                              heat:.nominal,pressure:false,now:0)
+    precondition(plan.options == locked && plan.options.usesPeripheralGI)
+    precondition(!locked.dynamic && !locked.adaptive && locked.clouds == 2)
+    precondition(plan.cap == 30 && plan.presentationRate == 60)
+    precondition(restored.detail.simulation == 4 && restored.detail.full == 4)
+    precondition(restored.detail.ray == 4 && restored.detail.horizon == 8)
+    print("PASS T15 locked hybrid settings round trip and nominal scheduling")
+}
+
 var metrics = FrameMetrics()
 for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }
 precondition(metrics.summary.contains("n=300") && metrics.uploads == 200)

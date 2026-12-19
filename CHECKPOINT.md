@@ -123,3 +123,6 @@ Owner phone evidence 10 rendered / 21 presented / 10 generated per second, scene
 
 ### CP02–10 build candidate
 4a21447 adds thread CPU vs wall, worker and queue diagnostics, labels and exact actor batch reuse. WIP App/{Transport.metal,Surface.h,Reconstruction.metal}, project.yml and Scripts/package.sh. Skip zero distant sunlight, blocked BRDF, air extinction, inactive glossy guide reads and saturated cloud noise. Preserve two diffuse segments, angular samples, interface budget, motion, jitter, buffer depth, thermal policy and all options. No new frame queues. Last pass 50428682493. git diff --check and scalar V8 comparisons passed for 375291 cloud cases and 108 shadow cases. These checks exclude hardware execution. Extra depth reads on locally blocked paths may offset savings. Next push isolated ref, gh workflow run build.yml --ref codex/iphone-v1.1.5, verify IPA and smoke, then matched phone A/B. B02–05 open.
+
+### CP08–10 local validation
+503a8db and Tests/main.swift locked configuration regression, MODULE_MAP.md timing definitions. git diff --check passed. New Swift tests, SDK build, simulator and hardware pending. Automatic review blocked source publication to the public repository. Await specific permission before push and dispatch. Preserve original checkout and build/clouds.
