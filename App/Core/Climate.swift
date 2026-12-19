@@ -16,7 +16,7 @@ struct Climate: Codable {
     var coverage: Float = 0.3
     var rain: Float = 0
     var fog: Float = 0
-    var visibleDiameter: Float = 1.6
+    var visibleDiameter: Float = 2.6
     var valid: Bool {
         (0...1e9).contains(elapsed) && (0...1e9).contains(lunarDay) &&
         [wetness,coverage,rain,fog].allSatisfy { (0...1).contains($0) } && (0.53...4).contains(visibleDiameter)
@@ -79,8 +79,8 @@ struct Celestial {
         }
         solarCover = overlap(simd_length(s-m),radius)
         lunarCover = overlap(simd_length(s+m),radius*1.5)
-        sunlight = 4.5*limited(s.y*9,0,1)*(1-solarCover)
-        moonlight = 0.17*limited(m.y*8,0,1)*illuminated*(1-0.93*lunarCover)
+        sunlight = 5.6*limited(s.y*9,0,1)*(1-solarCover)
+        moonlight = 0.012*limited(m.y*8,0,1)*illuminated*(1-0.93*lunarCover)
         key = sunlight >= moonlight ? s : m
         radiance = max(sunlight,moonlight)
     }

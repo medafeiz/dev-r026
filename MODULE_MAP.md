@@ -24,3 +24,11 @@ Paths below are relative to `App/`, with bare Core filenames under `App/Core/`. 
 [Actions](.github/workflows/build.yml) uses macOS 15 and Xcode 26.3. Keep Core flat for `App/Core/*.swift` with `Tests/main.swift` and `Tests/fixtures.py`. XcodeGen [project](project.yml) includes App. Preserve com.medalightrt.app and version 1.1. `Scripts/package.sh` packages unsigned iPhone arm64 Release. `Scripts/smoke.sh` and `SimulatorCheck.swift` exercise simulator paths. Physical RT, FG and thermals require iPhone 16 Pro.
 
 DEFERRED — tablet and Catalyst paths and evidence are indexed [here](DEFERRED_PLATFORMS.md). Exclude them from routine work. Shared input and iPhone build hosts remain active.
+
+## v1.1.2 · iPhone lighting
+
+- Core/Lighting and World.refreshLights pack six exposed faces above the material ID in color.w with the same 48-byte stride. Rebuild on mesh changes. Surface.h samples atlas albedo and emission or directional settings. Transport traces each front-facing face midpoint for direct lighting, then samples across unit faces with one weighted visibility ray per diffuse vertex. The two-segment GI loop suppresses matching explicit emitters. Unlisted emission stays visible on ray hits. Glossy paths use material hits. Raster fallback lacks local-light RT occlusion.
+- Climate raises the new-world disk size and lowers moonlight. MetalRenderer bounds automatic gain. Surface separates cloud-free diffuse sky from visible clouds and directional, shadow-tested scattering. The solar shadow angle remains separately adjustable. Direct and glossy random streams stay independent of GI.
+- Options and SettingsPanel feed displayColor via MetalRenderer.present on each real and generated frame. Neutral settings on the fallback copy. The final pass leaves the outline and pre-display photo capture untouched. Test named looks, live Apply and rollback, neutral output, high-contrast edges, EDR and interpolation. See Apple [fragment constants](https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setfragmentbytes(_:length:index:)) and [frame interpolation](https://developer.apple.com/documentation/metalfx/mtlfxframeinterpolator).
+
+Validation entry points are Tests/main.swift, verifySampling in Reconstruction.metal and Scripts/smoke.sh.

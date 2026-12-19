@@ -216,7 +216,20 @@ final class World {
         }
         lights = sources.ordered(previous:lights) { p in
             let block = read(p)
-            return SceneEmitter(p,block,save.lamps?[p] ?? LampSettings(block))
+            var mask = 0
+            if block.plant {
+                mask = 0x11 // crossed, two-sided cards
+            } else {
+                for face in 0..<6 {
+                    var q = p
+                    q[face/2] += face.isMultiple(of:2) ? 1 : -1
+                    let adjacent = read(q)
+                    if adjacent == .air || adjacent.cutout || adjacent.medium || adjacent.shaped {
+                        mask |= 1 << face
+                    }
+                }
+            }
+            return SceneEmitter(p,block,save.lamps?[p] ?? LampSettings(block),faces:mask)
         }
     }
     private var pendingLighting: (Cell,Cell)?
@@ -236,6 +249,8 @@ final class World {
     func meshUploaded(_ key: Tile?) {
         guard let key, let chunk = chunks[key] else { return }
         uploaded.insert(key)
+        // A neighboring mesh upload can uncover a lamp across a chunk boundary.
+        if !lightCells.isEmpty { lightOrigin = nil }
         if chunk.emitters != (lightCells[key] ?? []) {
             lightCells[key] = chunk.emitters.isEmpty ? nil : chunk.emitters
             lightOrigin = nil

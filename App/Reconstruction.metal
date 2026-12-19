@@ -44,10 +44,13 @@ fragment float2 motionColor(PoseMotion v [[stage_in]],constant float2 &size [[bu
 
 static inline float3 rasterShade(Surface s,float3 d,constant Frame &f,depth2d<float> shadow,Atlas atlas) {
     float3 c=mappedSun(s,-d,shadow,f)+s.color*s.glow;
-    c+=diffuse(s)*skyLight(s.n,f,false)*0.48;
+    c+=diffuse(s)*diffuseSky(s.n,f);
     for(uint i=0;i<min(4u,uint(f.lamp.x));i++) {
         float3 wi=0; float reach=0;
-        c+=incidentLamp(atlas.lights[i],s,-d,wi,reach);
+        Emitter e=atlas.lights[i];
+        if(distance(e.center.xyz,s.p)>48.f) continue;
+        for(uint axis=0;axis<3;axis++)
+            c+=incidentFace(e,axis,float2(0.5f),s,-d,atlas,wi,reach);
     }
     if(s.metalness>0 && !clearBlock(s.id)) {
         float3 reflected=reflect(d,s.n);
@@ -85,16 +88,20 @@ kernel void rasterLight(constant Frame &f [[buffer(0)]],constant Emitter *lights
             float3 F=eta*eta*(1-nv*nv)>1 ? float3(1) : fresnel(f0(s),nv);
             float gap=code ? max(0.f,back.w-h.t) : 24.f;
             float thickness=entering ? min(gap,s.id==10 ? 24.f : 1/max(0.25f,nv)) : 0.f;
-            c+=(1-F)*(1-s.opacity)*haze(transmitted,s.id,thickness);
+            c+=(1-F)*(1-s.opacity)*haze(transmitted,s.id,thickness,f);
             c+=F*skyLight(reflect(d,s.n),f,false);
         }
-        c=finish(c,h,d,f,shadow,atlas);
-    } else c=haze(skyLight(d,f,true),uint(f.medium.z),18);
+        c=finish(c,h,d,f,shadow);
+    } else c=haze(skyLight(d,f,true),uint(f.medium.z),18,f);
     raw.write(float4(c,0),tid);
 }
 
 using Input=texture2d<float,access::read>;
 using Output=texture2d<float,access::write>;
+static inline float3 outputContrast(float3 c,float contrast) {
+    float y=dot(c,float3(0.2126,0.7152,0.0722));
+    return c*(1.f+(contrast-1.f)*(y-0.18f)*saturate(1.f-y)*3.f);
+}
 // The simulator can execute the same sampling functions without any RT API.
 kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *windTest [[buffer(1)]],
                            constant float4x4 *camera [[buffer(2)]],device float4 *velocities [[buffer(3)]],
@@ -183,7 +190,14 @@ kernel void verifySampling(device uint4 *counts [[buffer(0)]],device float4 *win
         if(clearBlock(id)) media|=1u<<bit;
         if(foliage(id)) cutouts|=1u<<bit;
     }
-    counts[80+tid]=uint4(media,cutouts,0,0);
+    uint side=tid%6u, mask=39u|(256u<<side);
+    float signValue=(side&1u) ? -2.f : 2.f;
+    bool exposed=facingEmitter(mask,side/2u,signValue)==side &&
+        facingEmitter(mask,side/2u,-signValue)==6u && facingEmitter(mask,side/2u,0.25f)==6u;
+    float3 testColor=float3(float(tid)*0.125f);
+    bool stable=all(outputContrast(testColor,1.f)==testColor) &&
+        all(outputContrast(float3(0),1.3f)==0) && all(outputContrast(float3(2),0.7f)==2);
+    counts[80+tid]=uint4(media,cutouts,uint(exposed),uint(stable));
     float4 wind=float4(0,0,float(tid)*0.19f,1);
     float3 normal=float3(0,0,1);
     windTest[tid]=float4(sway(8,float3(0.5,1,0.5),normal,wind),
@@ -442,9 +456,7 @@ fragment float4 displayColor(Full v [[stage_in]],texture2d<float> image [[textur
         c=clamp(c+detail*strength,lo,hi);
     }
     // Smooth luminance curve with fixed black, mid-gray and SDR white. Preserve EDR.
-    float y=dot(c,float3(0.2126,0.7152,0.0722));
-    c*=1.f+(adjustment.y-1.f)*(y-0.18f)*saturate(1.f-y)*3.f;
-    return float4(c,1);
+    return float4(outputContrast(c,adjustment.y),1);
 }
 
 // Draw only the visible edges after upscaling / interpolation. Never feed

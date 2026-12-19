@@ -42,38 +42,46 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f,flo
         remaining-=h.t;
         p=h.p;
     }
-    return result;
+    // Exhausting the continuation budget is not a clear line of sight.
+    return remaining<=0.004f ? result : float3(0);
 }
 
 float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
                 constant Frame &f,thread uint &seed,bool primary,bool diffusePath) {
     float3 c=s.color*s.glow;
     uint countLamps=min(4u,uint(f.lamp.x));
-    // A diffuse vertex samples one emitter by unoccluded contribution.
-    // Weighting by inverse selection probability keeps the sum unbiased
-    // relative to the same projected-area approximation as the primary hit.
+    // Direct samples stay stationary. At a diffuse vertex use uniform
+    // unit-area samples and reservoir-select one visibility ray in total.
     float total=0, chosen=0, distanceToLight=0;
     float3 samplePower=0, sampleDirection=0;
     for(uint k=0;k<countLamps;k++) {
-        float3 wi=0; float reach=0;
-        float3 power=incidentLamp(atlas.lights[k],s,wo,wi,reach);
-        float w=peak(power);
-        if(w<=0) continue;
-        if(diffusePath) {
-            total+=w;
-            if(rnd(seed)*total<w) {
-                chosen=w; samplePower=power; sampleDirection=wi; distanceToLight=reach;
+        Emitter e=atlas.lights[k];
+        float3 delta=e.center.xyz-s.p;
+        if(dot(delta,delta)>48.f*48.f || dot(s.n,delta)<-0.87f) continue;
+        float2 uv=float2(0.5f);
+        if(diffusePath) { uv.x=rnd(seed); uv.y=rnd(seed); }
+        for(uint axis=0;axis<3;axis++) {
+            float3 wi=0; float reach=0;
+            float3 power=incidentFace(e,axis,uv,s,wo,atlas,wi,reach);
+            float w=peak(power);
+            if(w<=0) continue;
+            if(diffusePath) {
+                total+=w;
+                if(chosen==0 || rnd(seed)*total<w) {
+                    chosen=w; samplePower=power; sampleDirection=wi; distanceToLight=reach;
+                }
+            } else {
+                c+=power*shadowRay(scene,s.p,wi,atlas,f,reach);
             }
-        } else {
-            if(f.effects.x>0) power*=shadowRay(scene,s.p,wi,atlas,f,reach);
-            c+=power;
         }
     }
     if(chosen>0) {
-        if(f.effects.x>0) samplePower*=shadowRay(scene,s.p,sampleDirection,atlas,f,distanceToLight);
+        samplePower*=shadowRay(scene,s.p,sampleDirection,atlas,f,distanceToLight);
         c+=samplePower*(total/chosen);
     }
+    if(f.sun.w<=0) return c;
     if(f.effects.x==0) {
+        if(diffusePath) return c+brdf(s,wo,f.sun.xyz)*sunlight(f)*visibilityMap(s.p,shadow,f);
         return c+mappedSun(s,wo,shadow,f);
     }
     int count=primary ? int(f.effects.x) : 1;
@@ -85,7 +93,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
             sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
     }
     if(peak(sum)<=0) return c;
-    return c+incoming(s.p,f)*sum/float(count);
+    return c+(diffusePath ? sunlight(f) : incoming(s.p,f))*sum/float(count);
 }
 
 struct DiffusePath { float3 first; float3 total; };
@@ -93,7 +101,7 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
                          constant Frame &f,thread uint &seed,bool separateAlbedo,float2 initial) {
     float3 throughput=1, sum=0, first=0;
     // Two actual diffuse segments unless the path escapes or has zero energy.
-    for(int bounce=0;bounce<max(2,int(f.gi.x));bounce++) {
+    for(int bounce=0;bounce<2;bounce++) {
         float2 pair=initial;
         if(bounce>0 || !separateAlbedo) { pair.x=rnd(seed); pair.y=rnd(seed); }
         float3 wi=direction(s.n,sqrt(pair.x),2*pi*pair.y);
@@ -101,14 +109,10 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
         if(bounce>0 || !separateAlbedo) throughput*=diffuse(s);
         throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
         if(peak(throughput)<=0) break;
-        if(bounce>=2) {
-            float survival=clamp(peak(throughput),0.1f,0.95f);
-            if(rnd(seed)>survival) break;
-            throughput/=survival;
-        }
+        float3 receiver=s.p;
         Hit h=trace(scene,atlas,s.p,wi,f.gi.w);
         if(!h.code) {
-            sum+=throughput*skyAt(s.p,wi,f,false);
+            sum+=throughput*diffuseSky(wi,f);
             if(bounce==0) first=sum;
             break;
         }
@@ -119,7 +123,10 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
         if(s.glow>0) {
             float3 center=floor(h.p-s.axis*0.002f)+0.5f;
             for(uint j=0;j<min(4u,uint(f.lamp.x));j++) {
-                if(all(center==atlas.lights[j].center.xyz)) s.glow=0;
+                Emitter e=atlas.lights[j];
+                uint face=h.code&7u;
+                if(all(center==e.center.xyz) && (uint(e.color.w)&(256u<<face))!=0 &&
+                   distance(receiver,center)<=48.f) s.glow=0;
             }
         }
         sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,true);
@@ -233,7 +240,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
             if(dot(scatter,s.n)<0) d=scatter;
         }
         Hit hit=trace(scene,atlas,s.p,d,f.medium.w);
-        sum+=weight*haze(float3(0),m,hit.t);
+        sum+=weight*haze(float3(0),m,hit.t,f);
         weight*=exp(-absorption(m)*hit.t);
         if(!hit.code) return sum+weight*skyAt(s.p,d,f,true);
         s=material(hit,-d,atlas,f);
@@ -280,7 +287,19 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     float3 albedo=0;
     float3 c=0;
     if(h.code) {
-        uint seed=tid.x+tid.y*7589u+uint(f.params.x)*127819u;
+        // Reconstructed depth can drift behind a voxel plane. Snap only
+        // raster cube faces, never shaped, actor, water or crossed geometry.
+        uint id=(h.code>>3u)&255u;
+        if(f.params.w==0 && (h.code&(524288u|4194304u))==0 && id!=10 && !foliage(id)) {
+            uint axis=(h.code&7u)/2u;
+            h.p[axis]=round(h.p[axis]);
+            p=h.p;
+        }
+        // Direct and glossy are current-frame signals. Separate their RNG
+        // from the advancing GI sequence and its variable path lengths.
+        uint pixel=tid.x+tid.y*7589u;
+        uint seed=pixel;
+        uint giSeed=pixel+uint(f.params.x)*127819u;
         Surface s=material(h,-d,atlas,f);
         c=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
         float4 diffuseConfig=f.gi;
@@ -299,15 +318,17 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             uint start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
             for(int i=0;i<ng;i++) {
                 float2 pair=diffusePair(tid.x+tid.y*7589u,start+uint(i));
-                g.rgb+=diffuseTrace(s,-d,scene,atlas,shadow,f,seed,true,pair).total;
+                g.rgb+=diffuseTrace(s,-d,scene,atlas,shadow,f,giSeed,true,pair).total;
             }
             g=float4(g.rgb/float(ng),1);
         }
+        seed=pixel^0xa5937d31u;
         int nr=(mask&2u) ? guidedBudget(f.spec,tid,uint(f.params.x),code,z,codes,depth) : 0;
         if(nr>0) {
             for(int i=0;i<nr;i++) r.rgb+=glossy(s,-d,scene,atlas,shadow,f,seed);
             r=float4(cameraWeight*r.rgb/float(nr),1);
         }
+        seed=pixel^0x39a44f13u;
         if(f.gi.x==0) {
             float ao=1;
             for(int i=0;i<int(f.medium.x);i++) {
@@ -315,7 +336,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
                 Hit occ=trace(scene,atlas,p,direction(s.n,sqrt(a),2*pi*b),f.medium.y);
                 if(occ.code) ao-=(1-occ.t/f.medium.y)/f.medium.x;
             }
-            c+=ao*diffuse(s)*skyLight(s.n,f,false)*0.48;
+            c+=ao*diffuse(s)*diffuseSky(s.n,f);
         }
         if(clearBlock(s.id)) {
             if(f.limits.z>0) {
@@ -329,10 +350,10 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
                     for(int j=0;j<paths;j++) c+=through(s,d,scene,atlas,shadow,map,f,seed,0.f)/float(paths);
                 }
             }
-            else c+=s.color*0.24;
+            else c+=s.color*(0.12f*f.sky.w);
         }
-        c=finish(c,h,d,f,shadow,atlas);
-    } else { c=haze(skyLight(d,f,true),uint(f.medium.z),18); }
+        c=finish(c,h,d,f,shadow);
+    } else { c=haze(skyLight(d,f,true),uint(f.medium.z),18,f); }
     raw.write(float4(clamp(c,0.f,64.f),float(mask)),tid);
     gi.write(clamp(g,0.f,64.f),tid);
     spec.write(clamp(r,0.f,64.f),tid);

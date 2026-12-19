@@ -26,10 +26,12 @@ struct LampSettings: Codable, Equatable {
 /// ABI shared with Surface.h. A negative cone cosine selects omnidirectional emission.
 struct SceneEmitter {
     var center = V4.zero, color = V4.zero, direction = V4.zero
+    // Pack material and exposed +/-X, +/-Y, +/-Z faces into an exact float integer.
+    var faceMask: Int { Int(color.w) >> 8 }
     init() {}
-    init(_ p: Cell,_ block: Block,_ lamp: LampSettings) {
+    init(_ p: Cell,_ block: Block,_ lamp: LampSettings, faces: Int = 63) {
         center = V4(V3(p)+V3(repeating:0.5),lamp.power)
-        color = V4(lamp.color,Float(block.rawValue))
+        color = V4(lamp.color,Float(Int(block.rawValue) | (faces << 8)))
         let oriented = block == .spotLamp || block == .beamLamp
         direction = V4(lamp.axis,oriented ? cos(lamp.cone*Float.pi/360) : -1)
     }
@@ -72,7 +74,7 @@ struct NearbyLights {
             let peak = max(light.color.x,light.color.y,light.color.z)
             // Prefer powerful local lights over dim foliage. Modest hysteresis
             // keeps nearly equal sources from swapping at every cell boundary.
-            let power = light.center.w*peak*peak
+            let power = light.faceMask == 0 ? 0 : light.center.w*peak*peak
             let score = power*(active.contains(item.p) ? 1.125 : 1)/(4+item.distance)
             ranked.append((item,light,score))
         }

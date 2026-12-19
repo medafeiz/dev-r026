@@ -226,6 +226,9 @@ private final class Pipelines {
                 guard counts[x+16] == SIMD4<UInt32>(hits,4,4,4) else {
                     throw RenderFailure("Sparse sampling or surface rejection mismatch")
                 }
+                guard counts[x+80].z == 1, counts[x+80].w == 1 else {
+                    throw RenderFailure("Emitter face selection or output adjustment mismatch")
+                }
                 let ggx = counts[x+32]
                 guard counts[x+64] == SIMD4<UInt32>(repeating:1) else {
                     throw RenderFailure("Voxel plane or packed normal mismatch")
@@ -503,7 +506,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         let lightClip = ortho*viewMatrix(camera,-light)
         let old = reset ? nil : previous
         let target = game.measuring || game.cameraMode != .player ? Cell(-1,-999,-1) : (world.selection?.hit ?? Cell(-1,-999,-1))
-        let gain = o.autoExposure ? 1.7-0.68*daylight : o.exposure
+        let gain = o.autoExposure ? 0.84+0.16*daylight : o.exposure
         let f = Frame(clip:clip,inverse:clip.inverse,last:old?.clip ?? clip,light:lightClip,
             eye:V4(camera,flag(o.normals)),sun:V4(light,lux),
             previous:V4(old?.eye.x ?? camera.x,old?.eye.y ?? camera.y,old?.eye.z ?? camera.z,flag(o.parallax)),
@@ -514,7 +517,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             effects:V4(o.shadows ? Float(o.shadowSPP) : 0,o.shadowRange,o.sunSize*Float.pi/360,flag(o.colored)),
             medium:V4(o.ao ? Float(o.aoSPP) : 0,o.radius,Float(world.medium(at:camera).rawValue),range),
             sky:V4(Float(o.clouds),flag(o.fog),Float(climate.elapsed.truncatingRemainder(dividingBy:32768)),
-                   0.014+daylight+bodies.moonlight*0.18),
+                   0.0003+daylight+bodies.moonlight*0.08),
             post:V4(flag(o.bloom),flag(o.motion),flag(o.focus),flag(o.vignette)),
             grading:V4(flag(o.grain),gain,Float(o.tone),o.hdr ? Float(UIScreen.main.currentEDRHeadroom) : 1),
             target:V4(V3(target),2/(w*x)),

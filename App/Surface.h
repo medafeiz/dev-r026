@@ -210,9 +210,9 @@ static inline float3 absorption(uint m) {
     return m==10 ? float3(0.14,0.046,0.021) : m==12 ? float3(0.04,0.45,1.42) :
            m==11 ? float3(0.055,0.018,0.012) : float3(0);
 }
-static inline float3 haze(float3 color,uint m,float d) {
+static inline float3 haze(float3 color,uint m,float d,constant Frame &f) {
     float3 transmission=exp(-absorption(m)*d);
-    return color*transmission + (m==10 ? float3(0.018,0.15,0.19)*(1-transmission) : float3(0));
+    return color*transmission + (m==10 ? float3(0.018,0.15,0.19)*(1-transmission)*f.sky.w : float3(0));
 }
 static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f) {
     uint id=(h.code>>3u)&255u;
@@ -255,7 +255,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
         n=normalize(n+float3(0.065*sin(h.p.x*3.7+f.sky.z*1.9),0,0.049*cos(h.p.z*4.2-f.sky.z*1.5)));
     }
     float opacity=clearBlock(id) ? min(base.a,id==10 ? 0.07f : 0.10f) : 1.f;
-    float glow=mer.g*6;
+    float glow=mer.g*12;
     if(id>=50 && id<=52) {
         float3 center=floor(h.p-axis*0.002f)+0.5f;
         for(uint j=0;j<uint(f.lamp.x);j++) {
@@ -294,18 +294,48 @@ static inline float3 brdf(Surface s,float3 wo,float3 wi) {
     float3 F=fresnel(f0(s),dot(wo,h));
     return (1-F)*diffuse(s)*(nl/pi)+F*D*smith(nv,a2)*smith(nl,a2)/(4*nv);
 }
-// Projected solid angle approximation for a unit emitter. Visibility in the
-// hardware path is traced to just before the emitter's near face.
-static inline float3 incidentLamp(Emitter e,Surface s,float3 wo,thread float3 &wi,thread float &reach) {
-    float3 delta=e.center.xyz-s.p;
-    float dist=length(delta);
-    if(dist<=0.5 || dist>48) return 0;
-    wi=delta/dist;
-    reach=dist-0.5/peak(abs(wi))-0.004;
-    if(reach<=0.003 || dot(wi,s.n)<=0) return 0;
-    float projected=dot(abs(wi),float3(1));
-    float falloff=projected/(dist*dist+0.25f);
-    return brdf(s,wo,wi)*decodeSRGB(e.color.rgb)*e.center.w*coneFactor(e,-wi)*falloff;
+// A convex voxel has at most one front-facing side on each axis.
+// Plant emitters instead use the mesh's two double-sided cutout cards.
+static inline uint facingEmitter(uint packed,uint axis,float side) {
+    bool card=(packed&255u)>=53u && (packed&255u)<=55u;
+    uint face=axis*2u+uint(!card && side<0);
+    return (packed&(256u<<face))!=0 && abs(side)>(card ? 0.001f : 0.501f) ? face : 6u;
+}
+static inline float3 incidentFace(Emitter e,uint axis,float2 uv,Surface s,float3 wo,Atlas atlas,
+                                  thread float3 &wi,thread float &reach) {
+    uint packed=uint(e.color.w), id=packed&255u;
+    bool card=id>=53 && id<=55;
+    float3 offset=s.p-e.center.xyz;
+    float side=offset[axis];
+    uint face=facingEmitter(packed,axis,side);
+    if(face==6u) return 0;
+    float3 q=e.center.xyz;
+    if(!card) q[axis]+=side>0 ? 0.5f : -0.5f;
+    q[(axis+1u)%3u]+=uv.x-0.5f;
+    q[(axis+2u)%3u]+=uv.y-0.5f;
+    float3 delta=q-s.p;
+    float r2=dot(delta,delta);
+    if(r2<0.000064f || dot(s.n,delta)<=0) return 0;
+    float inv=rsqrt(r2);
+    wi=delta*inv;
+    reach=r2*inv-0.004f;
+    float3 emission;
+    if(id>=50 && id<=52) {
+        emission=decodeSRGB(e.color.rgb)*e.center.w*coneFactor(e,-wi);
+    } else {
+        if(card && !covered((id<<3u)|face,q,atlas.tex,atlas.faces,atlas.wind)) return 0;
+        uint slice=atlas.faces[id*6+face];
+        float3 normal=normalFor(face);
+        float2 st=surfaceUV(q,normal);
+        if(card) st.x-=sway(id,q,normal,atlas.wind);
+        float mer=atlas.tex.sample(atlas.smp,st,slice+1,level(0)).g;
+        emission=decodeSRGB(atlas.tex.sample(atlas.smp,st,slice,level(0)).rgb)*mer*12.f;
+    }
+    // Unit area, projected at both ends. Bound the near-field quadrature
+    // by a hemisphere. Glossy energy comes exclusively from traced hits.
+    float solid=min(pi,abs(wi[axis])/r2);
+    float3 F=fresnel(f0(s),saturate(dot(wo,normalize(wo+wi))));
+    return emission*(1-F)*diffuse(s)*(saturate(dot(s.n,wi))*solid/pi);
 }
 static inline float3 sunlight(constant Frame &f) {
     float3 solar=mix(float3(1,0.37,0.13),float3(1,0.955,0.87),smoothstep(0.f,0.46f,f.sun.y));
@@ -380,14 +410,14 @@ static inline float3 atmosphere(float3 d,constant Frame &f) {
     float3 source=(rp*rayleigh+phaseHG(mu,0.74f)*aerosol)/total;
     float3 multi=scattered*(0.32f+0.28f*scattered);
     float3 color=scattered*source*sunlight(f)*3.3f+multi*f.sky.w;
-    color+=float3(0.009,0.018,0.045)*(1-f.atmosphere.z);
+    color+=float3(0.00012,0.00024,0.0006)*(1-f.atmosphere.z);
     color+=float3(0.9,0.29,0.09)*exp(-abs(f.solar.y)*13.f)*powr(saturate(1-d.y),5.f)*0.45f;
     color=mix(color,float3(dot(color,float3(0.28,0.55,0.17))),f.weather.y*0.62f);
     return color+f.weather.w*float3(0.6,0.76,1.1);
 }
 static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
     float3 color=atmosphere(d,f);
-    if(!disc) return color*(1-0.35f*f.weather.x*step(0.5f,f.sky.x));
+    if(!disc) return color;
     float radius=f.atmosphere.y;
     float sm=length(d-f.solar.xyz)/radius;
     float mm=length(d-f.moon.xyz)/radius;
@@ -411,7 +441,7 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
     float t0=(137-origin.y)/d.y, t1=(175-origin.y)/d.y;
     float start=max(0.f,min(t0,t1)), end=min(1500.f,max(t0,t1));
     if(end<=start) return color;
-    int samples=f.sky.x<1.5f ? 10 : 16;
+    int samples=f.sky.x<1.5f ? 8 : 12;
     float stepLength=(end-start)/float(samples);
     float3 light=0;
     float trans=1;
@@ -423,13 +453,17 @@ static inline float3 skyAt(float3 origin,float3 d,constant Frame &f,bool disc) {
         float selfTau=cloud(p+f.sun.xyz*5.f,f,false)+cloud(p+f.sun.xyz*13.f,f,false);
         float sunTrans=exp(-selfTau*1.2f);
         float extinction=1-exp(-density*stepLength*(f.sky.x<1.5f ? 0.9f : 0.117f));
-        float height=saturate((p.y-137)/38);
-        float3 indirect=float3(0.40,0.51,0.67)*(0.34f+height*0.66f)*f.sky.w;
-        float3 scattered=sunlight(f)*(phase*sunTrans+0.10f*sqrt(sunTrans));
-        light+=trans*extinction*(indirect+scattered+f.weather.w);
+        float3 scattered=sunlight(f)*(phase+0.085f)*sunTrans;
+        light+=trans*extinction*(scattered+f.weather.w);
         trans*=1-extinction;
     }
     return mix(light+trans*color,color,smoothstep(400.f,1500.f,start));
+}
+// Diffuse misses see the sky hemisphere, without the solar lobe or cloud march.
+static inline float3 diffuseSky(float3 d,constant Frame &f) {
+    float horizon=smoothstep(-0.04f,0.22f,d.y);
+    float3 sky=mix(float3(0.18,0.20,0.23),float3(0.075,0.13,0.22),saturate(d.y));
+    return horizon*(sky*f.sky.w+f.weather.w*float3(0.6,0.76,1.1));
 }
 static inline float3 skyLight(float3 d,constant Frame &f,bool disc) {
     return skyAt(f.eye.xyz,d,f,disc);
@@ -449,28 +483,22 @@ static inline float3 mappedSun(Surface s,float3 wo,depth2d<float> shadow,constan
 }
 static inline float atmosphericLoss(Hit h,constant Frame &f) {
     float amount=smoothstep(f.medium.w*0.63,f.medium.w,h.t);
-    float density=0.0008f+0.005f*f.sky.y+0.026f*f.atmosphere.x;
+    float density=0.00018f+0.00032f*f.sky.y+0.006f*f.atmosphere.x;
     return max(amount,1-exp(-h.t*density));
 }
-static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<float> shadow,Atlas atlas) {
-    float3 air=skyLight(d,f,false);
+static inline float3 finish(float3 c,Hit h,float3 d,constant Frame &f,depth2d<float> shadow) {
     float amount=atmosphericLoss(h,f);
-    if(f.sky.y>0) {
-        float3 scatter=0;
-        float phase=phaseHG(dot(d,f.sun.xyz),0.58f);
+    float3 air=atmosphere(d,f);
+    float mu=dot(d,f.sun.xyz);
+    if(f.sky.y>0 && mu>0.45f && f.solar.y>0 && f.sun.w>0 && dot(f.sun.xyz,f.solar.xyz)>0.9999f) {
+        float span=min(h.t,64.f);
+        float visibility=0;
         for(int i=0;i<6;i++) {
-            float3 p=f.eye.xyz+d*h.t*(i+0.5f)/6.f;
-            float visible=visibilityMap(p,shadow,f);
-            if(visible>0) scatter+=visible*incoming(p,f)*phase;
-            for(uint k=0;k<min(uint(f.lamp.x),4u);k++) {
-                Emitter e=atlas.lights[k];
-                float3 delta=p-e.center.xyz;
-                float r2=max(0.04f,dot(delta,delta));
-                float cone=coneFactor(e,delta*rsqrt(r2));
-                scatter+=decodeSRGB(e.color.rgb)*(e.center.w*cone/(1+r2));
-            }
+            float3 p=f.eye.xyz+d*span*((i+0.5f)/6.f);
+            visibility+=visibilityMap(p,shadow,f);
         }
-        air+=scatter/6.f;
+        float phase=phaseHG(mu,0.72f)*smoothstep(0.45f,0.9f,mu);
+        if(visibility>0) c+=incoming(f.eye.xyz+d*span*0.5f,f)*(visibility/6.f)*phase*(1-exp(-span*0.0012f));
     }
-    return haze(mix(c,air,amount),uint(f.medium.z),h.t);
+    return haze(mix(c,air,amount),uint(f.medium.z),h.t,f);
 }
