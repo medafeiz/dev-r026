@@ -126,3 +126,7 @@ Owner phone evidence 10 rendered / 21 presented / 10 generated per second, scene
 
 ### CP08–10 local validation
 503a8db and Tests/main.swift locked configuration regression, MODULE_MAP.md timing definitions. git diff --check passed. New Swift tests, SDK build, simulator and hardware pending. Automatic review blocked source publication to the public repository. Await specific permission before push and dispatch. Preserve original checkout and build/clouds.
+
+## v1.1.6 CP00–01 · iPhone 16 Pro
+Isolated build/gi, codex/iphone-v1.1.6 at d972e6f58bc2e84623746dee34c163494c04de99. git ls-remote and Actions confirmed recovery ref codex/iphone-v1.1.5 and [50435887904](https://github.com/medafeiz/dev-r026/actions/runs/50435887904). Original build/recovery clean. build/50435887904/verify.ps1 passed for preserved IPA 17287758281, SHA256 247891656A86E097EA9569A8132D181ABAA173AA554A45DBC50FB690150A80C8. Owner measured 95 ms scene vs 46 ms GI off. The 49 ms difference includes interactions.
+Audit found full internal dispatch, 4×4 site spacing plus per-pixel surface fallback and secondary GI outside that schedule. Next change App/Transport.metal, Surface.h, Reconstruction.metal and MetalRenderer.swift, keeping two segments and current secondary signals. Check thin surfaces, invalid history, edit latency, variance and sparse coverage before one workflow dispatch. No phone result for candidate.

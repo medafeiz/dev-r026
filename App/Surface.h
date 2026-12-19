@@ -217,7 +217,9 @@ static inline float3 haze(float3 color,uint m,float d,constant Frame &f) {
     float3 transmission=exp(-absorption(m)*d);
     return color*transmission + (m==10 ? float3(0.018,0.15,0.19)*(1-transmission)*f.sky.w : float3(0));
 }
-static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f) {
+// Shadow transmission only needs the base sample, geometric axis and media.
+// Keep the same UV, parallax and footprint as a full surface hit.
+static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame &f,bool transmissionOnly=false) {
     uint id=(h.code>>3u)&255u;
     bool shaped=id>=65 && id<=70;
     uint slice=atlas.faces[id*6+(shaped ? 4u : h.code&7u)];
@@ -235,6 +237,10 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
         uv+=relief*0.045*float2(dot(outgoing,u),dot(outgoing,v))/max(0.24f,abs(dot(n,outgoing)));
     }
     float4 base=atlas.tex.sample(atlas.smp,uv,slice,gradient2d(gradX,gradY));
+    float opacity=clearBlock(id) ? min(base.a,id==10 ? 0.07f : 0.10f) : 1.f;
+    uint outside=shaped ? 0u : (h.code>>11u)&127u;
+    if(transmissionOnly)
+        return {h.p,n,axis,decodeSRGB(base.rgb),0,0,0,opacity,id,outside};
     float3 mer=atlas.tex.sample(atlas.smp,uv,slice+1,gradient2d(gradX,gradY)).rgb;
     if(!clearBlock(id) && mer.g<0.01 && mer.r<0.5) {
         float wet=f.weather.z*saturate(axis.y*0.72f+0.28f);
@@ -257,7 +263,6 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
     if (id==10 && abs(axis.y)>0.5) {
         n=normalize(n+float3(0.065*sin(h.p.x*3.7+f.sky.z*1.9),0,0.049*cos(h.p.z*4.2-f.sky.z*1.5)));
     }
-    float opacity=clearBlock(id) ? min(base.a,id==10 ? 0.07f : 0.10f) : 1.f;
     float glow=mer.g*12;
     if(id>=50 && id<=52) {
         float3 center=floor(h.p-axis*0.002f)+0.5f;
@@ -270,7 +275,7 @@ static inline Surface material(Hit h,float3 outgoing,Atlas atlas,constant Frame 
             }
         }
     }
-    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,glow,opacity,id,shaped ? 0u : (h.code>>11u)&127u};
+    return {h.p,n,axis,decodeSRGB(base.rgb),max(0.04f,mer.b),mer.r,glow,opacity,id,outside};
 }
 static inline float3 fresnel(float3 f0,float nv) { return f0+(1-f0)*powr(saturate(1-nv),5.f); }
 static inline float3 f0(Surface s) {
@@ -332,6 +337,7 @@ static inline float3 incidentFace(Emitter e,uint axis,float2 uv,Surface s,float3
         float2 st=surfaceUV(q,normal);
         if(card) st.x-=sway(id,q,normal,atlas.wind);
         float mer=atlas.tex.sample(atlas.smp,st,slice+1,level(0)).g;
+        if(mer==0) return 0;
         emission=decodeSRGB(atlas.tex.sample(atlas.smp,st,slice,level(0)).rgb)*mer*12.f;
     }
     // Unit area, projected at both ends. Bound the near-field quadrature

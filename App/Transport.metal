@@ -35,7 +35,7 @@ float3 shadowRay(Scene scene,float3 p,float3 d,Atlas atlas,constant Frame &f,flo
         // trace() has already rejected holes in cutout foliage. Only media
         // can transmit light, so an opaque blocker needs no material fetch.
         if(f.effects.w<=0 || !clearBlock((h.code>>3u)&255u)) return 0;
-        Surface s=material(h,-d,atlas,f);
+        Surface s=material(h,-d,atlas,f,true);
         if(inside!=0) result*=exp(-absorption(inside)*h.t);
         result*=mix(float3(1),s.color,0.35f)*(1-s.opacity);
         inside=dot(s.axis,d)<0 ? s.id : s.outside;
@@ -56,6 +56,7 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
     float3 samplePower=0, sampleDirection=0;
     for(uint k=0;k<countLamps;k++) {
         Emitter e=atlas.lights[k];
+        if((uint(e.color.w)>>8u)==0u) continue;
         float3 delta=e.center.xyz-s.p;
         if(dot(delta,delta)>48.f*48.f || dot(s.n,delta)<-0.87f) continue;
         // Rank can change at a camera-cell boundary. Key the pattern by
@@ -127,10 +128,13 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
     // Two actual diffuse segments unless the path escapes or has zero energy.
     for(int bounce=0;bounce<2;bounce++) {
         float2 pair=initial;
-        if(bounce>0 || !separateAlbedo) { pair.x=rnd(seed); pair.y=rnd(seed); }
+        if(bounce>0 || !separateAlbedo) {
+            pair.x=rnd(seed); pair.y=rnd(seed);
+            throughput*=diffuse(s);
+            if(peak(throughput)<=0) break;
+        }
         float3 wi=direction(s.n,sqrt(pair.x),2*pi*pair.y);
         // Cosine-weighted PDF cancels Lambert's cosine/pi term.
-        if(bounce>0 || !separateAlbedo) throughput*=diffuse(s);
         throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
         if(peak(throughput)<=0) break;
         float3 receiver=s.p;
@@ -150,7 +154,7 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
                 Emitter e=atlas.lights[j];
                 uint face=h.code&7u;
                 if(all(center==e.center.xyz) && (uint(e.color.w)&(256u<<face))!=0 &&
-                   distance(receiver,center)<=48.f) s.glow=0;
+                   distance(receiver,center)<=48.f) { s.glow=0; break; }
             }
         }
         sum+=throughput*lighting(s,wo,scene,atlas,shadow,f,seed,false,true);
@@ -362,6 +366,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         float cosine=dot(d,s.n);
         bool internal=clearBlock(s.id) && f.limits.z>0 && eta*eta*(1-cosine*cosine)>1;
         mask=effectMask(albedo,s.rough,f.limits.y,internal);
+        if(f.limits.x<=0) mask&=~1u;
         int ng=(mask&1u) ? guidedBudget(diffuseConfig,tid,uint(f.params.x),code,z,codes,depth) : 0;
         if(ng>0) {
             uint start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));

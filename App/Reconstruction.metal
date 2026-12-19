@@ -397,7 +397,7 @@ kernel void postprocess(constant Frame &f [[buffer(0)]],Input filtered [[texture
     float2 uv=(float2(tid)+0.5)/float2(high+1);
     float4 base=guide.read(tid);
     float3 c=direct.read(tid).rgb;
-    if(f.gi.x>0 && any(base.xy!=0)) {
+    if(f.gi.x>0 && f.limits.x>0 && any(base.xy!=0)) {
         float3 albedo=modulation.read(tid).rgb;
         if(peak(albedo)>0) c+=f.limits.x*albedo*smoothGI(filtered,guide,tid,high,base);
     }
@@ -413,7 +413,7 @@ kernel void postprocess(constant Frame &f [[buffer(0)]],Input filtered [[texture
         if(blur) {
             uint2 q=uint2(clamp(int2(tid)+int2(round(dir*radius+velocity*f.post.y*(i-4)*0.09)),int2(0),high));
             float3 sampleColor=direct.read(q).rgb;
-            if(f.gi.x>0) sampleColor+=f.limits.x*filtered.read(q).rgb*modulation.read(q).rgb;
+            if(f.gi.x>0 && f.limits.x>0) sampleColor+=f.limits.x*filtered.read(q).rgb*modulation.read(q).rgb;
             c+=sampleColor;
             w+=1;
         }
