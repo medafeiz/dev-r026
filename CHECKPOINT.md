@@ -45,3 +45,17 @@ Transport WIP on 5463d11. Core Climate, Lighting, World, MetalRenderer, Surface,
 724d2dc pushed. Run 50415293376 in progress. Live preview follow-up in MetalRenderer, MedalightRTApp, SimulatorCheck and smoke.sh. Reuse latest output during paused adjustment, avoid simulation, frame counters and transaction commits. Validate persistence in simulator. Last verified IPA still CP4.
 Run 50415293376 portable, device compilation and packaging passed. Preview diff and smoke markers checked. Simulator in progress.
 Follow-up from b9b5a8d. World restricts mask refresh to nearby mesh uploads. Transport weights visible faces and keys selection to emitter cells. Local algebra check matched explicit sums for 8190 binary visibility patterns with one to twelve weighted candidates. This is not a GPU measurement. Next push, gh workflow run build.yml --ref codex/iphone-v1.1.2, verify archive and T03 marker. Check partial-shadow noise on device.
+
+### CI evidence
+
+[Run 50415293376](https://github.com/medafeiz/medalightRT/actions/runs/50415293376) passed on 724d2dc. Xcode 26.3 SDK 26.2, 45 portable PASS lines, arm64 Release, raster simulator smoke. IPA artifact 17277764276 and Diagnostics 17278413621 under C:/Users/muhdn/medalightRT/build/50415293376. Local verify.ps1 matched CI SHA256 1da34afc7d3528e3cd0d989e96ee546d3d61f31cc3afa4cd720879a46ecc930c.
+
+[Run 50415797458](https://github.com/medafeiz/medalightRT/actions/runs/50415797458) targets dcb81f0b91ecd9f82aaccfbc0598e40a8c2d92c9. Artifact 17278944874 saved in C:/Users/muhdn/medalightRT/build/50415797458/MedalightRT.ipa. Next verify Diagnostics and run verify.ps1 in that folder.
+
+### Verified v1.1.2 iPhone Release · 19 December 2026
+
+[Run 50415797458](https://github.com/medafeiz/medalightRT/actions/runs/50415797458) passed on dcb81f0b91ecd9f82aaccfbc0598e40a8c2d92c9. Job 155553369627. [IPA 17278944874](https://github.com/medafeiz/medalightRT/actions/runs/50415797458/artifacts/17278944874) and [Diagnostics 17279991264](https://github.com/medafeiz/medalightRT/actions/runs/50415797458/artifacts/17279991264) archived at C:/Users/muhdn/medalightRT/build/50415797458. Local verify.ps1 passed. MedalightRT.ipa 1058790 bytes, SHA256 7e1138bb9565d18e9c8b1b928099ee49084c665560719a657922ee12f7d6a898 matched CI. Unsigned arm64 iPhone family 1, iOS 18 minimum, com.medalightrt.app 1.1.2, MetalFX linked and eight shader names present. Xcode 26.3 SDK 26.2. AppIntents metadata skipped without dependency.
+
+45 portable PASS lines. iPhone 16 Pro Simulator raster smoke passed with token E0CD43F3-5D92-421A-8958-9C80C22D7E9E. T03 output persistence, drawable retry, rollback and 720/1080 swaps, T04 synthetic history and pan, T06, T07 motion inputs, T10 through T13 subsets. Daylight capture has distinct sun and shade with visible stair steps on raster shadow edges. Simulator excludes Transport.metal and reports interpolation unsupported. Both deferred steps skipped.
+
+Next preserve phone data independently, sign a copy and verify identity before testing. Compare fixed-camera and moving hybrid/path shots in the same room, night and sun angles on iPhone 16 Pro. Check two-bounce T04 logs, partial occlusion, colored bleed, mirror geometry, cloud shadows and shafts. Test paused slider interaction, saved looks after restart and T07 interpolation on iOS 26+. Record matched T08/T15 frame intervals, memory and heat. No physical image, performance or flicker conclusion. B03 stays open.
