@@ -8,6 +8,7 @@ permissions:
   contents: read
 jobs:
   build:
+    if: github.ref_name != 'codex/v1.2-phase00-rt-benchmark'
     runs-on: macos-15
     timeout-minutes: 48
     steps:
@@ -93,3 +94,18 @@ jobs:
             simulator.log
             catalyst.log
             iPad/
+  benchmark:
+    if: github.ref_name == 'codex/v1.2-phase00-rt-benchmark'
+    name: MedalightRT v1.2 Phase 00
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: bash Checks/iphone.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MedalightRT v1.2 Phase 00
+          path: delivery/
+          if-no-files-found: error

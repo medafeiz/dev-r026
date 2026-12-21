@@ -1,0 +1,36 @@
+name: Phase00
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  Phase00:
+    type: application
+    platform: iOS
+    sources:
+      - App.swift
+      - Benchmark.swift
+      - GPU.swift
+      - Reference.swift
+      - World.swift
+      - Trace.metal
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: MedalightRT v1.2 Phase 00
+        CFBundleShortVersionString: "1.2"
+        CFBundleVersion: "1"
+        BenchmarkSHA: "$(BENCHMARK_SHA)"
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.medalightrt.phase00.v12
+        PRODUCT_NAME: Phase00
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: NO
+        MTL_LANGUAGE_REVISION: Metal32
+        MTL_FAST_MATH: NO
