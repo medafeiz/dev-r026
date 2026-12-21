@@ -19,6 +19,11 @@ private struct Intervals {
         let low = 1000*Double(tail.count)/tail.reduce(0,+)
         return String(format:"n=%d p50/95/99 %.1f/%.1f/%.1f ms · 1%% low %.1f fps",n,p(50),p(95),p(99),low)
     }
+    var meanAndP95: SIMD2<Double>? {
+        guard !samples.isEmpty else { return nil }
+        let sorted = samples.sorted()
+        return SIMD2(samples.reduce(0,+)/Double(samples.count),sorted[(samples.count*95+99)/100-1])
+    }
 }
 
 struct FrameMetrics {
@@ -86,4 +91,5 @@ struct FrameMetrics {
         "Real submission "+submitted.summary
             + " · Metal peak \(metalPeak>>20) MiB · uploads \(uploads) · busy skips \(stalls)"
     }
+    var realFrameTimes: SIMD2<Double>? { submitted.meanAndP95 }
 }

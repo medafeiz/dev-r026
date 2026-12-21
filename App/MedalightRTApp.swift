@@ -210,11 +210,12 @@ private struct Root: View {
                 Image(systemName:"cube.transparent.fill").font(.title).accessibilityHidden(true)
                 Text("EDITION   /   \(AppVersion.display)").tracking(2).font(.caption.bold())
             }.foregroundStyle(mint)
-            Text("MedalightRT").font(.system(size:40,weight:.black,design:.rounded))
+            Text("medaLightRT").font(.system(size:40,weight:.black,design:.rounded))
                 .lineLimit(1).minimumScaleFactor(0.55).shadow(color:.black.opacity(0.6),radius:6)
                 .onLongPressGesture(minimumDuration:2) {
                     if game.options.debug && game.world == nil { validation = true }
                 }
+            Text("Don't make your RT core sleep.").font(.subheadline)
             Button {
                 config = Terrain(); title = ""; seed = ""; peaceful = false; custom = false; game.panel = .create
             } label: {
@@ -228,6 +229,10 @@ private struct Root: View {
             if game.canRestoreGraphics {
                 Button("Reapply previous graphics") { game.restoreGraphics() }
             }
+            if game.features.hardware {
+                Button("Run radiance validation",systemImage:"timer") { game.beginProbe(radiance:true) }
+            }
+            if let report = game.radianceReport { ShareLink("Export radiance JSON",item:report) }
             if game.saving { ProgressView("Saving world") }
         }
     }
@@ -362,7 +367,8 @@ private struct Root: View {
                 Button("Sky",systemImage:"cloud.sun") { game.panel = .sky }.disabled(game.measuring)
                     Button(game.measuring ? "End validation" : "Save & exit") { game.leaveWorld() }
             }
-            if FileManager.default.fileExists(atPath:game.logs.path) { ShareLink("Export log",item:game.logs) }
+            if let report = game.radianceReport { ShareLink("Export radiance JSON",item:report) }
+            if !game.measuringRadiance && FileManager.default.fileExists(atPath:game.logs.path) { ShareLink("Export log",item:game.logs) }
             Text(game.stats).font(.caption2.monospaced()).multilineTextAlignment(.center)
         }
         }

@@ -5,6 +5,49 @@ import Darwin
 // CI pipes stdout through tee. Flush each checkpoint even on an optimized trap.
 setbuf(stdout,nil)
 
+do {
+    let lo = RadianceGrid.origin
+    let hi = lo &+ RadianceGrid.size
+    var addresses = Set<Int>()
+    for z in lo.z..<hi.z {
+        for y in lo.y..<hi.y {
+            for x in lo.x..<hi.x {
+                for face in 0..<6 {
+                    let address = RadianceGrid.index(Cell(x,y,z),face)!
+                    precondition(addresses.insert(address).inserted)
+                    precondition(RadianceGrid.direction(face) == .zero &- RadianceGrid.direction(face^1))
+                }
+            }
+        }
+    }
+    precondition(addresses.count == RadianceGrid.slots && addresses.min() == 0 &&
+                 addresses.max() == RadianceGrid.slots-1)
+    precondition(RadianceGrid.index(lo &- Cell(1,0,0),0) == nil)
+    precondition(RadianceGrid.index(hi,0) == nil && RadianceGrid.index(lo,6) == nil)
+    let mib = 1 << 20
+    let reserve = 128*mib
+    for tier in RadianceGrid.tiersMiB {
+        precondition(RadianceGrid.allocationLimit(tier:tier,available:5*1024*mib,reserve:reserve,
+                                                  metal:0,workingSet:0) == tier*mib)
+    }
+    precondition(RadianceGrid.allocationLimit(tier:512,available:200*mib,reserve:reserve,
+                                              metal:0,workingSet:0) == 0)
+    precondition(RadianceGrid.allocationLimit(tier:512,available:900*mib,reserve:reserve,
+                                              metal:400*mib,workingSet:600*UInt64(mib)) == 72*mib)
+    precondition(RadianceGrid.affected(V4(0,35,0,1),transportReach:64))
+    precondition(!RadianceGrid.affected(V4(1000,35,0,1),transportReach:64))
+    precondition(!RadianceGrid.affected(.zero,transportReach:64))
+    for rate in RadianceGrid.rates {
+        if rate != 0 { precondition(RadianceGrid.updateBudget(rate:rate,pressure:0).hz == rate) }
+        for pressure in 1...3 {
+            let request = RadianceGrid.updateBudget(rate:rate,pressure:pressure)
+            let previous = RadianceGrid.updateBudget(rate:rate,pressure:pressure-1)
+            precondition(request.hz <= previous.hz && request.paths < previous.paths)
+        }
+    }
+    print("PASS radiance face addresses, transport influence bounds, all memory tiers and update rates")
+}
+
 precondition(Block.obsidian.rawValue == 19 && Block.beamLamp.rawValue == 52)
 for b in Block.allCases {
     precondition(!b.packKey.isEmpty && !b.name.isEmpty && b.rgb <= 0xffffff)

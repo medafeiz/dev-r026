@@ -10,8 +10,9 @@ targets:
     info:
       path: Config/Info.plist
       properties:
-        CFBundleShortVersionString: "1.1.6"
-        CFBundleVersion: "7"
+        CFBundleDisplayName: medaLightRT
+        CFBundleShortVersionString: "1.2"
+        CFBundleVersion: "10"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIStatusBarHidden: true

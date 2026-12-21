@@ -100,14 +100,29 @@ final class Game: ObservableObject {
     private(set) var measuring = false
     private(set) var measuringDiffuse = false
     private(set) var measuringField = false
+    private(set) var measuringRadiance = false
+    @Published private(set) var radianceReport: URL?
+    private var radianceRows = [[String: Any]]()
+    private(set) var radianceEdited = false
     private var preProbeOptions: Options?
     private var probeFile: URL?
-    func beginProbe(diffuse: Bool = false,field: Bool = false,interpolate: Bool? = nil) {
+    func beginProbe(diffuse: Bool = false,field: Bool = false,interpolate: Bool? = nil,radiance: Bool = false) {
         guard world == nil else { return }
+        if radiance && !features.hardware {
+            note("Radiance validation requires hardware ray tracing.")
+            return
+        }
         measuring = true
         measuringDiffuse = diffuse
         measuringField = field && !diffuse
-        probeFile = folder.appendingPathComponent("Medalight-Validation-"+UUID().uuidString+".log")
+        measuringRadiance = radiance
+        if radiance {
+            radianceRows.removeAll(keepingCapacity: true)
+            radianceEdited = false
+            radianceReport = nil
+        } else {
+            probeFile = folder.appendingPathComponent("Medalight-Validation-"+UUID().uuidString+".log")
+        }
         preProbeOptions = options
         options = Options()
         options.debug = true; options.adaptive = false
@@ -128,8 +143,46 @@ final class Game: ObservableObject {
         }
         var terrain = Terrain()
         terrain.kind = .observatory; terrain.seed = 1
-        start(Save("Camera validation",terrain))
+        var fixture = Save(radiance ? "Radiance validation" : "Camera validation",terrain)
+        if radiance { fixture.player = CameraProbe.pose(0) }
+        start(fixture)
         record("T15 Observatory seed 1 · 60s static then 30s motion loop · FG requested \(options.interpolate)")
+    }
+    func radianceStep(_ seconds: Double) {
+        guard measuringRadiance, !radianceEdited, seconds >= 75, let world else { return }
+        let emitter = Cell(0,39,-5)
+        guard world.read(emitter) == .lamp else { return }
+        world.change(emitter,.air)
+        radianceEdited = world.read(emitter) == .air
+    }
+    func recordRadiance(_ row: [String: Any], seconds: Double, thermal: ProcessInfo.ThermalState) {
+        guard measuringRadiance else { return }
+        radianceRows.append(row)
+        if thermal == .critical || thermal == .serious {
+            finishRadiance("thermal_limit")
+        } else if seconds >= 120 {
+            finishRadiance("completed")
+        }
+    }
+    private func finishRadiance(_ reason: String) {
+        guard measuringRadiance, radianceReport == nil else { return }
+        let file = folder.appendingPathComponent("medaLightRT-Radiance-"+UUID().uuidString+".json")
+        do {
+            let report: [String: Any] = [
+                "schema": 1, "device": device?.name ?? "Unavailable", "os": UIDevice.current.systemVersion,
+                "build": Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "Unavailable",
+                "version": Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Unavailable",
+                "scene": "Observatory seed 1", "completion": reason,
+                "scheduledEmissiveRemovalSeconds": 75, "emitterRemoved": radianceEdited,
+                "samples": radianceRows
+            ]
+            try JSONSerialization.data(withJSONObject:report, options:[.prettyPrinted,.sortedKeys]).write(to:file,options:.atomic)
+            radianceReport = file
+            note("Radiance validation report saved.")
+        } catch {
+            note("Could not save radiance validation report. "+error.localizedDescription)
+        }
+        pause()
     }
     var cut = 0
     private var pressureUntil = 0.0
@@ -213,9 +266,10 @@ final class Game: ObservableObject {
         pause()
         if let change { options = change.before; self.change = nil }
         if measuring {
+            if measuringRadiance { finishRadiance("ended_early") }
             record("End validation")
             probeFile = nil
-            measuring = false; measuringDiffuse = false; measuringField = false
+            measuring = false; measuringDiffuse = false; measuringField = false; measuringRadiance = false
             options = preProbeOptions ?? .profile(.medium)
             preProbeOptions = nil
             world = nil; panel = .worlds; refresh()

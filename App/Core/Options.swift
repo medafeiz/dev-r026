@@ -31,6 +31,8 @@ struct Options: Codable, Equatable {
     var usesPeripheralGI: Bool { rt && gi && peripheralGI == true && giSPP>0.25 }
     // Optional so older worlds and named looks retain their selected SPP.
     var giRefresh: Int?
+    var radianceRate: Int?
+    var radianceCapacityMiB: Int?
     var giPeriod: Int {
         guard rt && gi && !path && (history == 0 || history >= 4) else { return 1 }
         return giRefresh ?? 1

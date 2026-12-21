@@ -73,6 +73,18 @@ struct SettingsPanel: View {
                 }
                 HUDSettings(game:game)
             }
+            if cap.hardware {
+                Section("Observatory radiance cache") {
+                    Picker("GI update target",selection:Binding(get:{o.radianceRate ?? 0},set:{game.options.radianceRate = $0})) {
+                        ForEach(RadianceGrid.rates,id:\.self) { hz in
+                            Text(hz == 0 ? "Adaptive" : "\(hz) Hz").tag(hz)
+                        }
+                    }
+                    Picker("Capacity ceiling",selection:Binding(get:{o.radianceCapacityMiB ?? 512},set:{game.options.radianceCapacityMiB = $0})) {
+                        ForEach(RadianceGrid.tiersMiB,id:\.self) { value in Text("\(value) MiB").tag(value) }
+                    }
+                }
+            }
         }.scrollContentBackground(.hidden).buttonStyle(.automatic)
     }
     private func selectPreset(_ preset: Preset) {

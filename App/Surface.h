@@ -73,6 +73,11 @@ struct Surface {
     uint id, outside;
 };
 struct Emitter { float4 center, color, direction; };
+struct RadianceSample {
+    float4 total;
+    float4 normal;
+    float4 first;
+};
 struct Atlas {
     texture2d_array<float> tex;
     sampler smp;
@@ -80,6 +85,11 @@ struct Atlas {
     constant uint *faces;
     float4 wind;
     device atomic_uint *giCounts=nullptr;
+    const device uint *radianceAddresses=nullptr;
+    const device RadianceSample *radiance=nullptr;
+    uint radianceEpoch=0;
+    bool updatingRadiance=false;
+    device atomic_uint *intersectionCount=nullptr;
 };
 static inline float coneFactor(Emitter e,float3 direction) {
     if(e.direction.w<0) return 1;

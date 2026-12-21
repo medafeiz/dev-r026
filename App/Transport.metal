@@ -15,6 +15,8 @@ Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
     // Closest-hit continuation keeps the same coverage predicate as raster
     // while retaining fast opaque intersections for the usual solid hit.
     for(int pass=0;pass<32 && r.min_distance<reach;pass++) {
+        if(atlas.intersectionCount)
+            atomic_fetch_add_explicit(atlas.intersectionCount,1u,memory_order_relaxed);
         auto hit=query.intersect(r,scene,255);
         if(hit.type==intersection_type::none) break;
         uint code=uint(*(const device float*)hit.primitive_data);
@@ -90,6 +92,12 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
         c+=samplePower*(total/chosen);
     }
     if(f.sun.w<=0) return c;
+    if(atlas.updatingRadiance) {
+        float a=rnd(seed), b=rnd(seed);
+        float3 wi=direction(f.sun.xyz,mix(1.f,cos(f.effects.z),a),2*pi*b);
+        if(dot(wi,s.n)<=0) return c;
+        return c+brdf(s,wo,wi)*sunlight(f)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
+    }
     if(f.effects.x==0) {
         if(diffusePath) return c+brdf(s,wo,f.sun.xyz)*sunlight(f)*visibilityMap(s.p,shadow,f);
         return c+mappedSun(s,wo,shadow,f);
@@ -138,7 +146,8 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
         }
         float3 wi=direction(s.n,sqrt(pair.x),2*pi*pair.y);
         // Cosine-weighted PDF cancels Lambert's cosine/pi term.
-        throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
+        if(!atlas.updatingRadiance || bounce>0)
+            throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
         if(peak(throughput)<=0) break;
         float3 receiver=s.p;
         if(atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+(separateAlbedo ? 0 : 1),1u,memory_order_relaxed);
@@ -171,6 +180,77 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
     return {first,sum};
 }
 
+// The Swift address table contains one-based pages for exposed opaque
+// faces. Four quadrature points on each face carry its directional
+// irradiance (cosine-weighted about the stored shading normal).
+float4 cachedDiffuse(Hit hit,Surface s,float3 wo,Atlas atlas) {
+    uint face=hit.code&7u;
+    if(atlas.radianceEpoch==0 || face>=6 || (hit.code&(524288u|4194304u)) ||
+       clearBlock(s.id) || foliage(s.id) || dot(s.axis,wo)<=0) return 0;
+    uint axis=face/2u, u=(axis+1u)%3u, v=(axis+2u)%3u;
+    int3 cell=int3(floor(hit.p-s.axis*0.002f));
+    int3 p=cell-int3(-10,31,-11);
+    if(any(p<0)||any(p>=int3(21,11,23))) return 0;
+    uint key=uint(((p.z*11+p.y)*21+p.x)*6)+face;
+    uint page=atlas.radianceAddresses[key];
+    if(page==0) return 0;
+    float2 fraction=saturate((float2(hit.p[u]-float(cell[u]),hit.p[v]-float(cell[v]))-0.25f)*2);
+    float4 sum=0;
+    for(uint tap=0;tap<4;tap++) {
+        RadianceSample probe=atlas.radiance[(page-1)*4+tap];
+        if(uint(probe.normal.w)!=atlas.radianceEpoch ||
+           uint(probe.first.w)!=(hit.code&2047u) || probe.total.w<1 ||
+           dot(probe.normal.xyz,s.n)<0.96f) continue;
+        float2 weights=1-abs(fraction-float2(tap&1u,tap>>1u));
+        float w=weights.x*weights.y;
+        sum+=w*float4(probe.total.rgb,1);
+    }
+    if(sum.w<0.25f) return 0;
+    return float4(sum.rgb/sum.w*(1-fresnel(f0(s),dot(s.n,wo))),1);
+}
+
+kernel void updateRadiance(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
+                          device atomic_uint *counts [[buffer(2)]],constant Emitter *lights [[buffer(3)]],
+                          constant uint *faces [[buffer(4)]],constant uint4 &batch [[buffer(5)]],
+                          const device int4 *jobs [[buffer(6)]],device RadianceSample *samples [[buffer(7)]],
+                          texture2d_array<float> tex [[texture(0)]],depth2d<float> shadow [[texture(1)]],
+                          sampler smp [[sampler(0)]],uint tid [[thread_position_in_grid]]) {
+    uint i=batch.x+tid;
+    int4 job=jobs[i/4];
+    uint expected=uint(job.w), face=expected&7u, axis=face/2u, tap=i&3u;
+    float3 n=normalFor(expected);
+    float3 point=float3(job.xyz);
+    point[axis]+=(face&1u)==0u ? 1.f : 0.f;
+    point[(axis+1u)%3u]+=(tap&1u)==0u ? 0.25f : 0.75f;
+    point[(axis+2u)%3u]+=(tap&2u)==0u ? 0.25f : 0.75f;
+    Atlas atlas={tex,smp,lights,faces,windField(f)};
+    atlas.updatingRadiance=true;
+    if(batch.w!=0) atlas.intersectionCount=counts+4;
+    Hit hit=trace(scene,atlas,point+n*0.03125f,-n,0.0625f);
+    if((hit.code&2047u)!=expected || (hit.code&(524288u|4194304u)) ||
+       abs(hit.t-0.03125f)>0.001f) {
+        samples[i].total=0;
+        atomic_fetch_add_explicit(counts+2,1u,memory_order_relaxed);
+        return;
+    }
+    Surface surface=material(hit,n,atlas,f);
+    RadianceSample old=samples[i];
+    bool fresh=uint(old.normal.w)!=batch.y || old.total.w<1 || uint(old.first.w)!=expected;
+    uint seed=(i+1u)*174763u^(batch.z+1u)*127819u;
+    float2 pair=float2(rnd(seed),rnd(seed));
+    DiffusePath path=diffuseTrace(surface,surface.n,scene,atlas,shadow,f,seed,true,pair);
+    float count=fresh ? 1.f : min(old.total.w+1.f,32.f);
+    float3 total=clamp(path.total,0.f,64.f);
+    float3 first=clamp(path.first,0.f,64.f);
+    samples[i]=RadianceSample{float4(fresh ? total : mix(old.total.rgb,total,1/count),count),
+                float4(surface.n,float(batch.y)),
+                float4(fresh ? first : mix(old.first.rgb,first,1/count),float(expected))};
+    if(fresh) atomic_fetch_add_explicit(counts,1u,memory_order_relaxed);
+    atomic_fetch_add_explicit(counts+1,1u,memory_order_relaxed);
+    if(peak(path.total-path.first)>1e-5f)
+        atomic_fetch_add_explicit(counts+3,1u,memory_order_relaxed);
+}
+
 // Engineering-only T04 dispatch. Split the same production path at its
 // first diffuse vertex. There is no one-bounce rendering option.
 kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
@@ -196,12 +276,14 @@ kernel void measureDiffuse(constant Frame &f [[buffer(0)]],Scene scene [[buffer(
 
 // Secondary surfaces use the same linear emission, direct lighting and
 // diffuse transport. A local GI stream leaves subsequent GGX samples intact.
-float3 secondaryRadiance(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
+float3 secondaryRadiance(Hit hit,Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
                          constant Frame &f,thread uint &seed) {
     float3 c=lighting(s,wo,scene,atlas,shadow,f,seed,false,false);
     if(!any(diffuse(s)>0)) return c;
     if(f.gi.x==0) return c+diffuse(s)*diffuseSky(s.n,f);
     if(f.limits.x<=0) return c;
+    float4 cached=cachedDiffuse(hit,s,wo,atlas);
+    if(cached.w>0) return c+f.limits.x*diffuse(s)*cached.rgb;
     uint indirectSeed=seed^0xf719365bu;
     return c+f.limits.x*diffuseTrace(s,wo,scene,atlas,shadow,f,indirectSeed,false,float2(0)).total;
 }
@@ -228,7 +310,7 @@ float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
         if(!hit.code) { sum+=throughput*skyAt(s.p,wi,f,true); break; }
         wo=-wi;
         s=material(hit,wo,atlas,f);
-        float3 radiance=secondaryRadiance(s,wo,scene,atlas,shadow,f,seed);
+        float3 radiance=secondaryRadiance(hit,s,wo,scene,atlas,shadow,f,seed);
         if(clearBlock(s.id) && f.limits.z>0) {
             uint transmittedSeed=seed^0x293a04efu;
             radiance+=through(s,wi,scene,atlas,shadow,map,f,transmittedSeed,0.f);
@@ -307,7 +389,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
         if(!hit.code) return sum+weight*skyAt(s.p,d,f,true);
         s=material(hit,-d,atlas,f);
         if(!clearBlock(s.id)) {
-            float3 base=secondaryRadiance(s,-d,scene,atlas,shadow,f,seed);
+            float3 base=secondaryRadiance(hit,s,-d,scene,atlas,shadow,f,seed);
             if(f.limits.w==1 && m==10)
                 base*=1+0.28*sin(7*s.p.x+f.sky.z)*cos(10*s.p.z-f.sky.z);
             if(f.limits.w==2) {
@@ -381,6 +463,10 @@ static inline int freshBudget(float4 config,uint2 tid,uint code,float z,float3 r
 
 kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
                      constant uint &measure [[buffer(5)]],
+                     const device uint *cacheAddresses [[buffer(6)]],
+                     const device RadianceSample *cache [[buffer(7)]],
+                     constant uint2 &cacheSettings [[buffer(8)]],
+                     device atomic_uint *cacheDiagnostics [[buffer(9)]],
                      constant uint *faces [[buffer(4)]],
                      constant Emitter *lights [[buffer(3)]],
                      device atomic_uint *map [[buffer(2)]],
@@ -400,6 +486,10 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
     Atlas atlas={tex,smp,lights,faces,windField(f)};
+    atlas.radianceAddresses=cacheAddresses;
+    atlas.radiance=cache;
+    atlas.radianceEpoch=cacheSettings.x;
+    if(cacheSettings.y!=0) atlas.intersectionCount=cacheDiagnostics;
     if(measure!=0) atlas.giCounts=map+262144;
     // Dynamic fragments and the outer raster horizon retain their primary depth.
     if(f.params.w>0 && (code&(524288u|4194304u))==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
@@ -438,8 +528,16 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         uint start=0;
         int ng=0;
         if((mask&1u) && f.gi.x>0) {
-            start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
-            ng=freshBudget(diffuseConfig,tid,code,z,rasterPoint,f,codes,depth,history,guides,start);
+            float4 cached=cachedDiffuse(h,s,-d,atlas);
+            if(cacheSettings.y!=0)
+                atomic_fetch_add_explicit(cacheDiagnostics+(cached.w>0 ? 1 : 2),1u,memory_order_relaxed);
+            if(cached.w>0) {
+                c+=f.limits.x*albedo*cached.rgb;
+                mask&=~1u;
+            } else {
+                start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
+                ng=freshBudget(diffuseConfig,tid,code,z,rasterPoint,f,codes,depth,history,guides,start);
+            }
         }
         if(ng>0) {
             if(atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+4,1u,memory_order_relaxed);
