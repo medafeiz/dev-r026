@@ -3,7 +3,16 @@
 using namespace raytracing;
 using Scene = instance_acceleration_structure;
 
+// T15 only. Each direct row is followed by its two-bounce diffuse row.
+// Atlas is passed by value, so a nested path cannot change its caller's row.
+constant bool countTransport [[function_constant(0)]];
+enum RayEvent : uint { TraceCall, IntersectCall, LeafHit, LeafReject, LampRay, SunRay, FirstGI, SecondGI };
+static inline void tally(Atlas atlas,uint eventIndex) {
+    if(atlas.counts) atomic_fetch_add_explicit(atlas.counts+atlas.origin+eventIndex,1u,memory_order_relaxed);
+}
+
 Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
+    tally(atlas,TraceCall);
     ray r;
     r.origin=p;
     r.direction=d;
@@ -15,11 +24,14 @@ Hit trace(Scene scene,Atlas atlas,float3 p,float3 d,float reach) {
     // Closest-hit continuation keeps the same coverage predicate as raster
     // while retaining fast opaque intersections for the usual solid hit.
     for(int pass=0;pass<32 && r.min_distance<reach;pass++) {
+        tally(atlas,IntersectCall);
         auto hit=query.intersect(r,scene,255);
         if(hit.type==intersection_type::none) break;
         uint code=uint(*(const device float*)hit.primitive_data);
         float3 point=p+d*hit.distance;
+        if(atlas.counts && foliage((code>>3u)&255u)) tally(atlas,LeafHit);
         if(covered(code,point,atlas.tex,atlas.faces,atlas.wind)) return {point,code,hit.distance};
+        tally(atlas,LeafReject);
         r.min_distance=hit.distance+0.0005f;
     }
     return {p+d*reach,0,reach};
@@ -77,12 +89,14 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
             }
         }
         if(!diffusePath && chosen>0) {
+            tally(atlas,LampRay);
             float3 visibility=shadowRay(scene,s.p,sampleDirection,atlas,f,distanceToLight);
             c+=samplePower*visibility*(total/chosen);
             chosen=0; total=0;
         }
     }
     if(chosen>0) {
+        tally(atlas,LampRay);
         samplePower*=shadowRay(scene,s.p,sampleDirection,atlas,f,distanceToLight);
         c+=samplePower*(total/chosen);
     }
@@ -96,8 +110,10 @@ float3 lighting(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shado
     for(int j=0;j<count;j++) {
         float a=rnd(seed), b=rnd(seed);
         float3 wi=direction(f.sun.xyz,mix(1.f,cos(f.effects.z),a),2*pi*b);
-        if(dot(wi,s.n)>0)
+        if(dot(wi,s.n)>0) {
+            tally(atlas,SunRay);
             sum+=brdf(s,wo,wi)*shadowRay(scene,s.p,wi,atlas,f,f.effects.y);
+        }
     }
     if(peak(sum)<=0) return c;
     // The outer ring is raster-only. Compare depths beyond the reliable
@@ -117,6 +133,7 @@ struct DiffusePath { float3 first; float3 total; };
 DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,
                          constant Frame &f,thread uint &seed,bool separateAlbedo,float2 initial) {
     float3 throughput=1, sum=0, first=0;
+    atlas.origin+=8;
     // Two actual diffuse segments unless the path escapes or has zero energy.
     for(int bounce=0;bounce<2;bounce++) {
         float2 pair=initial;
@@ -127,6 +144,7 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
         throughput*=1-fresnel(f0(s),dot(wo,normalize(wi+wo)));
         if(peak(throughput)<=0) break;
         float3 receiver=s.p;
+        tally(atlas,bounce==0 ? FirstGI : SecondGI);
         Hit h=trace(scene,atlas,s.p,wi,f.gi.w);
         if(!h.code) {
             sum+=throughput*diffuseSky(wi,f);
@@ -192,6 +210,7 @@ float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
 
 float3 glossy(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<float> shadow,device atomic_uint *map,
               constant Frame &f,thread uint &seed) {
+    atlas.origin=16;
     float3 throughput=1, sum=0;
     for(int bounce=0;bounce<int(f.spec.x) && s.rough<=f.limits.y;bounce++) {
         float a=rnd(seed), b=rnd(seed);
@@ -267,6 +286,7 @@ kernel void photons(constant Frame &f [[buffer(0)]],Scene scene [[buffer(1)]],
 }
 float3 through(Surface s,float3 d,Scene scene,Atlas atlas,depth2d<float> shadow,
                device atomic_uint *map,constant Frame &f,thread uint &seed,float dispersion) {
+    atlas.origin=32;
     uint m=uint(f.medium.z);
     float3 weight=1, sum=0;
     for(int i=0;i<int(f.limits.z);i++) {
@@ -318,6 +338,8 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     uint code=uint(codes.read(tid).r);
     Hit h={p,code,length(p-f.eye.xyz)};
     Atlas atlas={tex,smp,lights,faces,windField(f)};
+    // The locked probe has caustics off. Slot 2 is then free for a sampled frame.
+    if(countTransport && f.limits.w==0 && uint(f.params.x)%31u==0) atlas.counts=map;
     // Dynamic fragments and the outer raster horizon retain their primary depth.
     if(f.params.w>0 && (code&(524288u|4194304u))==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
     float4 g=0, r=0;
@@ -354,6 +376,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         mask=effectMask(albedo,s.rough,f.limits.y,internal);
         int ng=(mask&1u) ? guidedBudget(diffuseConfig,tid,uint(f.params.x),code,z,codes,depth) : 0;
         if(ng>0) {
+            if(atlas.counts && any(sampleOwner(diffuseConfig,tid,uint(f.params.x))!=tid)) tally(atlas,48);
             uint start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
             for(int i=0;i<ng;i++) {
                 float2 pair=diffusePair(tid.x+tid.y*7589u,start+uint(i));
@@ -364,6 +387,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         seed=pixel^0xa5937d31u;
         int nr=(mask&2u) ? guidedBudget(f.spec,tid,uint(f.params.x),code,z,codes,depth) : 0;
         if(nr>0) {
+            if(atlas.counts && any(sampleOwner(f.spec,tid,uint(f.params.x))!=tid)) tally(atlas,49);
             for(int i=0;i<nr;i++) r.rgb+=glossy(s,-d,scene,atlas,shadow,map,f,seed);
             r=float4(cameraWeight*r.rgb/float(nr),1);
         }

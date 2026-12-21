@@ -79,6 +79,9 @@ struct Atlas {
     constant Emitter *lights;
     constant uint *faces;
     float4 wind;
+    // Local shader state only. Aggregate initializers default these to zero.
+    device atomic_uint *counts=nullptr;
+    uint origin=0;
 };
 static inline float coneFactor(Emitter e,float3 direction) {
     if(e.direction.w<0) return 1;

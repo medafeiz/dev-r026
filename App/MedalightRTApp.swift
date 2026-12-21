@@ -121,7 +121,7 @@ private struct Root: View {
                         HStack {
                             Button(game.panel == .settings && game.world != nil ? "Apply & resume" : "Back",systemImage:"chevron.left") { back() }
                             Spacer()
-                            Text("MEDALIGHT  /  1.1.4").font(.caption.bold()).tracking(2)
+                            Text("MEDALIGHT  /  1.1.8").font(.caption.bold()).tracking(2)
                         }
                     }
                     switch game.panel {
@@ -165,6 +165,12 @@ private struct Root: View {
             } catch { game.note(error.localizedDescription) }
         }
         .confirmationDialog("Engineering validation",isPresented:$validation,titleVisibility:.visible) {
+            if game.features.hardware {
+                Button("T15 · Locked camera timing") { game.beginProbe(transport:.timing) }
+                Button("T15 · Locked camera ray counts") { game.beginProbe(transport:.counts) }
+                Button("T15 · Locked coast timing") { game.beginProbe(field:true,transport:.timing) }
+                Button("T15 · Locked coast ray counts") { game.beginProbe(field:true,transport:.counts) }
+            }
             Button("T04 · Indirect light") { game.beginProbe(diffuse:true,interpolate:true) }
                 .disabled(!game.features.hardware)
             Button("T15 · Camera with FG requested") { game.beginProbe(interpolate:true) }
@@ -204,7 +210,7 @@ private struct Root: View {
         VStack(alignment:.leading,spacing:12) {
             HStack(spacing:10) {
                 Image(systemName:"cube.transparent.fill").font(.title).accessibilityHidden(true)
-                Text("EDITION   /   1.1.4").tracking(2).font(.caption.bold())
+                Text("EDITION   /   1.1.8").tracking(2).font(.caption.bold())
             }.foregroundStyle(mint)
             Text("MedalightRT").font(.system(size:40,weight:.black,design:.rounded))
                 .lineLimit(1).minimumScaleFactor(0.55).shadow(color:.black.opacity(0.6),radius:6)

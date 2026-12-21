@@ -102,7 +102,9 @@ final class Game: ObservableObject {
     private(set) var measuringField = false
     private var preProbeOptions: Options?
     private var probeFile: URL?
-    func beginProbe(diffuse: Bool = false,field: Bool = false,interpolate: Bool? = nil) {
+    private(set) var transportProbe: CameraProbe.Transport?
+    func beginProbe(diffuse: Bool = false,field: Bool = false,interpolate: Bool? = nil,
+                    transport: CameraProbe.Transport? = nil) {
         guard world == nil else { return }
         measuring = true
         measuringDiffuse = diffuse
@@ -112,6 +114,14 @@ final class Game: ObservableObject {
         options = Options()
         options.debug = true; options.adaptive = false
         options.interpolate = interpolate ?? !CommandLine.arguments.contains("--probe-no-fg")
+        transportProbe = transport
+        if let transport {
+            options = transport.options
+            record("T15 locked · \(transport.rawValue) · "+(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"))
+            if transport == .counts {
+                record("Exclude this run from timings. Columns are traces,intersections,foliage,rejections,lamp,sun,bounce1,bounce2")
+            }
+        }
         record("Validation · original materials · \(device?.name ?? "No Metal device") · OS \(UIDevice.current.systemVersion)")
         record("RT available \(features.hardware) · interpolation available \(features.interpolation) · interpolation requested \(options.interpolate)")
         if let data = try? JSONEncoder().encode(options) { record(String(decoding:data,as:UTF8.self)) }
@@ -216,6 +226,7 @@ final class Game: ObservableObject {
             record("End validation")
             probeFile = nil
             measuring = false; measuringDiffuse = false; measuringField = false
+            transportProbe = nil
             options = preProbeOptions ?? .profile(.medium)
             preProbeOptions = nil
             world = nil; panel = .worlds; refresh()

@@ -144,6 +144,7 @@ private final class Pipelines {
     let library: MTLLibrary
     var rt, photons: MTLComputePipelineState?
     let map: MTLBuffer
+    let rayCounts: MTLBuffer?
     #if !targetEnvironment(simulator)
     private(set) var measurement: DiffuseMeasurement?
     #else
@@ -151,7 +152,7 @@ private final class Pipelines {
     #endif
     private(set) var sampler: MTLSamplerState
     private var sampled: Options
-    init(_ device: MTLDevice, _ o: Options, _ pack: Pack, _ capable: Bool,measure: Bool) throws {
+    init(_ device: MTLDevice, _ o: Options, _ pack: Pack, _ capable: Bool,measure: Bool,countRays: Bool) throws {
         queue = try checked(device.makeCommandQueue())
         layout = AtlasPlan(pack)
         slices = layout.slices(0)
@@ -188,6 +189,9 @@ private final class Pipelines {
         raster = try kernel("rasterLight"); resolve = try kernel("resolve")
         post = try kernel("postprocess"); guides = try kernel("denoiseGuides")
         map = try checked(device.makeBuffer(length:512*512*4,options:.storageModePrivate))
+        if countRays {
+            rayCounts = try checked(device.makeBuffer(length:4*CameraProbe.Transport.stride,options:.storageModeShared))
+        } else { rayCounts = nil }
         let z = MTLDepthStencilDescriptor()
         z.depthCompareFunction = .less; z.isDepthWriteEnabled = true
         depth = try checked(device.makeDepthStencilState(descriptor:z))
@@ -444,8 +448,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         preparing = true
         let o = game.options, pack = game.measuring ? Pack() : game.pack
         let hardware = game.features.hardware, measure = game.measuringDiffuse
+        let countRays = game.transportProbe == .counts
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
-            let result = Result { try Pipelines(device,o,pack,hardware,measure:measure) }
+            let result = Result { try Pipelines(device,o,pack,hardware,measure:measure,countRays:countRays) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.preparing = false
@@ -479,9 +484,18 @@ final class Renderer: NSObject, MTKViewDelegate {
         let name = photons ? "photons" : "transport"
         let token = generation, change = game.change?.id
         let library = p.library
+        let countRays = p.rayCounts != nil
         DispatchQueue.global(qos:.userInitiated).async { [weak self] in
             let result = Result {
-                let function = try checked(library.makeFunction(name:name),"Missing kernel "+name)
+                let function: MTLFunction
+                if photons {
+                    function = try checked(library.makeFunction(name:name),"Missing kernel "+name)
+                } else {
+                    let constants = MTLFunctionConstantValues()
+                    var enabled = countRays
+                    constants.setConstantValue(&enabled,type:.bool,index:0)
+                    function = try library.makeFunction(name:name,constantValues:constants)
+                }
                 return try library.device.makeComputePipelineState(function:function)
             }
             DispatchQueue.main.async {
@@ -554,6 +568,28 @@ final class Renderer: NSObject, MTKViewDelegate {
         return (f,ViewState(view:view,projection:proj,jitter:j,vertical:2*atan(1/y)*180/Float.pi,dt:dt,reset:reset))
     }
 
+    // Only for the separate counts session. Read the completed slot before
+    // the scene completion callback releases one of the two in-flight frames.
+    private func sampleRays(_ cb: MTLCommandBuffer,_ counts: MTLBuffer) throws -> Int {
+        let stride = CameraProbe.Transport.stride
+        let offset = (index%4)*stride
+        let blit = try checked(cb.makeBlitCommandEncoder())
+        blit.fill(buffer:counts,range:offset..<(offset+stride),value:0)
+        blit.endEncoding()
+        let frame = index, session = game.session
+        let phase = probeClock.phase
+        cb.addCompletedHandler { [weak self] command in
+            guard command.status == .completed else { return }
+            let data = counts.contents().advanced(by:offset).bindMemory(to:UInt32.self,capacity:stride/4)
+            let report = CameraProbe.Transport.report(UnsafeBufferPointer(start:data,count:stride/4))
+            DispatchQueue.main.async {
+                guard let self,self.game.session == session,self.game.transportProbe == .counts else { return }
+                self.game.record("T15 rays · \(phase) · frame \(frame) · "+report)
+            }
+        }
+        return offset
+    }
+
     private func encode(_ p: Pipelines,_ t: Targets,_ cb: MTLCommandBuffer,_ o: Options,
                         _ uniform: Frame,_ i: Int,_ lights: [SceneEmitter]) throws {
         var f = uniform
@@ -586,6 +622,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         func run(_ pipeline: MTLComputePipelineState, _ textures: [MTLTexture?],
                  ray: Bool = false, photons: Bool = false) throws {
+            #if !targetEnvironment(simulator)
+            var sampleOffset: Int?
+            if ray && !photons,let counts = p.rayCounts,f.limits.w == 0,UInt32(f.params.x)%31 == 0 {
+                sampleOffset = try sampleRays(cb,counts)
+            }
+            #endif
             let enc = try checked(cb.makeComputeCommandEncoder())
             enc.setComputePipelineState(pipeline)
             enc.setBytes(&f,length:MemoryLayout<Frame>.stride,index:0)
@@ -599,7 +641,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             #if !targetEnvironment(simulator)
             if ray {
                 enc.setAccelerationStructure(p.geometry.scene,bufferIndex:1)
-                enc.setBuffer(p.map,offset:0,index:2)
+                if let sampleOffset { enc.setBuffer(p.rayCounts,offset:sampleOffset,index:2) }
+                else { enc.setBuffer(p.map,offset:0,index:2) }
                 p.geometry.declareSceneReads(enc)
             }
             #endif
@@ -1101,6 +1144,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     "Active \(o.distance) chunks · GI \(o.gi ? o.bounces : 0)b \(o.gi ? o.giSPP : 0) / \(o.giDiv) · glossy \(o.reflections ? o.specSPP : 0) / \(o.specDiv)\n" +
                     "FG requested \(game.options.interpolate) · active \(t.generated != nil) · render cap \(cap)"
                 var notices: [String] = []
+                if game.transportProbe == .counts { notices.append("Counting rays · exclude timings") }
                 if !game.saveWarning.isEmpty { notices.append(game.saveWarning) }
                 if o.rt != game.options.rt { notices.append("RT inactive") }
                 if !game.features.hardware && game.options.rt { notices.append("Needs Apple9 ray tracing") }

@@ -28,6 +28,8 @@ struct Options: Codable, Equatable {
     // Missing keys migrate old saves and named presets without changing their full-detail radius.
     var simulationChunks: Int?, rayChunks: Int?, horizonChunks: Int?
     var peripheralGI: Bool?
+    // Round-trip v1.1.6 looks for rollback. The recovered scheduler never reads this.
+    var giRefresh: Int?
     var usesPeripheralGI: Bool { rt && gi && peripheralGI == true && giSPP>0.25 }
     var detail: DetailRanges { DetailRanges(self) }
     var fog = false, clouds = 1, autoExposure = true, exposure: Float = 1, tone = 0

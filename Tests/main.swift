@@ -65,6 +65,40 @@ func verifyLab() throws {
 }
 try verifyLab()
 
+// Match timing to the counted route without mutating any saved profile.
+do {
+    let locked = CameraProbe.Transport.timing.options
+    precondition(locked == CameraProbe.Transport.counts.options)
+    precondition(locked.output == 1080 && locked.scaling == .temporal && locked.quality == .ultra)
+    precondition(locked.fps == 30 && locked.interpolate && locked.hdr && locked.automatic)
+    precondition(locked.detail.full == 4 && locked.detail.simulation == 4)
+    precondition(locked.detail.ray == 4 && locked.detail.horizon == 8)
+    precondition(!locked.dynamic && !locked.adaptive && locked.clouds == 2 && locked.debug)
+    precondition(locked.rt && !locked.path && locked.gi && locked.bounces == 2 && locked.giSPP == 1)
+    precondition(locked.usesPeripheralGI && locked.giDiv == 4 && locked.giRange == 5)
+    precondition(locked.intensity == 3 && locked.history == 0 && locked.giRefresh == nil)
+    precondition(locked.reflections && locked.specBounces == 1 && locked.specSPP == 0.25)
+    precondition(locked.specDiv == 1 && locked.specRange == 12)
+    precondition(locked.transmission && locked.interfaces == 3 && locked.caustics == 0)
+    precondition(locked.shadows && locked.shadowSPP == 1 && locked.shadowRange == 64)
+    precondition(locked.shadowStrength == 1 && locked.sunSize == 5 && locked.colored)
+    let restored = Options.restore(try JSONEncoder().encode(locked))
+    var scheduler = RenderPolicy()
+    let plan = scheduler.plan(restored,hardware:true,interpolation:true,display:120,
+                              heat:.nominal,pressure:false,now:0)
+    precondition(plan.options == locked && plan.cap == 30 && plan.presentationRate == 60)
+    var legacy = locked
+    legacy.giRefresh = 4
+    let saved = try JSONEncoder().encode(legacy)
+    precondition(Options.restore(saved) == legacy)
+    let words = (0..<(CameraProbe.Transport.stride/4)).map { UInt32($0) }
+    let report = words.withUnsafeBufferPointer { CameraProbe.Transport.report($0) }
+    precondition(report.hasPrefix("camera=0,1,2,3,4,5,6,7 primaryGI=8,9,10,11,12,13,14,15 "))
+    precondition(report.contains("glossy=16,17,18,19,20,21,22,23 glossyGI=24,25,26,27,28,29,30,31 "))
+    precondition(report.hasSuffix("through=32,33,34,35,36,37,38,39 throughGI=40,41,42,43,44,45,46,47 repairPixelsGI,glossy=48,49"))
+    print("PASS T15 matched transport settings, rollback preference and counter layout")
+}
+
 var metrics = FrameMetrics()
 for n in 1...400 { metrics.record(Double(n),bytes:1<<20,uploaded:n%2 == 0) }
 precondition(metrics.summary.contains("n=300") && metrics.uploads == 200)

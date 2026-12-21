@@ -25,6 +25,39 @@ struct ProbeClock {
 
 /// Development-only repeatable Observatory camera. Does not write a player transform.
 struct CameraProbe {
+    // Used only by the two matched T15 modes, never by saved looks.
+    enum Transport: String {
+        case timing, counts
+
+        var options: Options {
+            var o = Options.profile(.custom)
+            o.output = 1080; o.scaling = .temporal; o.quality = .ultra
+            o.fps = 30; o.interpolate = true; o.hdr = true; o.debug = true
+            o.distance = 4; o.simulationChunks = 4; o.rayChunks = 4; o.horizonChunks = 8
+            o.rt = true; o.path = false; o.gi = true; o.bounces = 2
+            o.giSPP = 1; o.peripheralGI = true; o.giDiv = 4; o.giRange = 5
+            o.intensity = 3; o.history = 0
+            o.reflections = true; o.specBounces = 1; o.specSPP = 0.25
+            o.specDiv = 1; o.specRange = 12
+            o.transmission = true; o.interfaces = 3; o.caustics = 0
+            o.shadowStrength = 1; o.shadows = true; o.shadowSPP = 1
+            o.shadowRange = 64; o.sunSize = 5; o.colored = true
+            return o
+        }
+
+        // Transport.metal stores eight UInt32 values per origin in a 256-byte slot.
+        static let origins = ["camera","primaryGI","glossy","glossyGI","through","throughGI"]
+        static let stride = 256
+        static func report(_ values: UnsafeBufferPointer<UInt32>) -> String {
+            precondition(values.count >= origins.count*8+2)
+            let rows = origins.enumerated().map { i,name in
+                let row = values[(i*8)..<(i*8+8)]
+                return name+"="+row.map { String($0) }.joined(separator:",")
+            }.joined(separator:" ")
+            return rows+" repairPixelsGI,glossy=\(values[48]),\(values[49])"
+        }
+    }
+
     // Disposable seed and clearing. Use normal world generation and streaming
     // along the route so motion tests include tile uploads and AS rebuilds.
     static func field() -> Save {
