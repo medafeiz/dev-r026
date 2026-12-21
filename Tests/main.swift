@@ -45,7 +45,21 @@ do {
             precondition(request.hz <= previous.hz && request.paths < previous.paths)
         }
     }
+    precondition(!RadianceGrid.auditConverged(valid:384,slots:5580,sweeps:0))
+    precondition(!RadianceGrid.auditConverged(valid:4184,slots:5580,sweeps:2))
+    precondition(!RadianceGrid.auditConverged(valid:5580,slots:5580,sweeps:1))
+    precondition(RadianceGrid.auditConverged(valid:4185,slots:5580,sweeps:2))
+    let initial = CameraProbe.radiancePose(turnElapsed:0)
+    let duration = CameraProbe.radianceTurnDuration
+    for step in 1..<360 {
+        let pose = CameraProbe.radiancePose(turnElapsed:duration*Double(step)/360)
+        precondition(pose.position == initial.position && pose.pitch == initial.pitch)
+        precondition(abs(pose.yaw-initial.yaw-Float(step)*Float.pi/180)<0.00001)
+    }
+    let returned = CameraProbe.radiancePose(turnElapsed:duration)
+    precondition(returned.position == initial.position && returned.yaw == initial.yaw && returned.pitch == initial.pitch)
     print("PASS radiance face addresses, transport influence bounds, all memory tiers and update rates")
+    print("PASS radiance convergence threshold and exact-pose 360-degree audit route")
 }
 
 precondition(Block.obsidian.rawValue == 19 && Block.beamLamp.rawValue == 52)

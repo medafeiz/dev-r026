@@ -104,6 +104,14 @@ final class Game: ObservableObject {
     @Published private(set) var radianceReport: URL?
     private var radianceRows = [[String: Any]]()
     private(set) var radianceEdited = false
+    private(set) var radiancePhase = 0
+    private var radianceTurnStart = 0.0
+    private var radianceReturnTime = 0.0
+    private var radianceBefore: [String: Any]?
+    private var radianceAfter: [String: Any]?
+    private var radianceSignature: [UInt32]?
+    private var radiancePassed: Bool?
+    var radianceFrozen: Bool { measuringRadiance && (1...3).contains(radiancePhase) }
     private var preProbeOptions: Options?
     private var probeFile: URL?
     func beginProbe(diffuse: Bool = false,field: Bool = false,interpolate: Bool? = nil,radiance: Bool = false) {
@@ -120,6 +128,11 @@ final class Game: ObservableObject {
             radianceRows.removeAll(keepingCapacity: true)
             radianceEdited = false
             radianceReport = nil
+            radiancePhase = 0
+            radianceBefore = nil
+            radianceAfter = nil
+            radianceSignature = nil
+            radiancePassed = nil
         } else {
             probeFile = folder.appendingPathComponent("Medalight-Validation-"+UUID().uuidString+".log")
         }
@@ -127,6 +140,16 @@ final class Game: ObservableObject {
         options = Options()
         options.debug = true; options.adaptive = false
         options.interpolate = interpolate ?? !CommandLine.arguments.contains("--probe-no-fg")
+        if radiance {
+            // A disposable, isolated correctness test. Gameplay retains its
+            // presentation, resolution and reflection preferences.
+            options.interpolate = false
+            options.output = 720
+            options.reflections = false
+            options.transmission = false
+            options.bloom = false
+            options.vignette = false
+        }
         record("Validation · original materials · \(device?.name ?? "No Metal device") · OS \(UIDevice.current.systemVersion)")
         record("RT available \(features.hardware) · interpolation available \(features.interpolation) · interpolation requested \(options.interpolate)")
         if let data = try? JSONEncoder().encode(options) { record(String(decoding:data,as:UTF8.self)) }
@@ -146,10 +169,43 @@ final class Game: ObservableObject {
         var fixture = Save(radiance ? "Radiance validation" : "Camera validation",terrain)
         if radiance { fixture.player = CameraProbe.pose(0) }
         start(fixture)
-        record("T15 Observatory seed 1 · 60s static then 30s motion loop · FG requested \(options.interpolate)")
+        record(radiance ? "Radiance audit · static convergence, exact-pose 360° return and controlled lamp removal" :
+               "T15 Observatory seed 1 · 60s static then 30s motion loop · FG requested \(options.interpolate)")
     }
-    func radianceStep(_ seconds: Double) {
-        guard measuringRadiance, !radianceEdited, seconds >= 75, let world else { return }
+    func radiancePose(_ seconds: Double) -> Player {
+        CameraProbe.radiancePose(turnElapsed:radiancePhase == 2 ? seconds-radianceTurnStart : 0)
+    }
+    func radianceStep(_ seconds: Double, converged: Bool, sample: [UInt32]?, snapshot: () -> [String: Any]?) {
+        guard measuringRadiance else { return }
+        switch radiancePhase {
+        case 0:
+            if converged { radiancePhase = 1 }
+        case 1:
+            guard let sample, let snapshot = snapshot() else { return }
+            var before = snapshot
+            before["screenOutsideHitColdRGBSum"] = sample
+            radianceBefore = before
+            radianceSignature = sample
+            radianceTurnStart = seconds
+            radiancePhase = 2
+        case 2:
+            if seconds-radianceTurnStart >= CameraProbe.radianceTurnDuration { radiancePhase = 3 }
+        case 3:
+            guard let sample, let snapshot = snapshot(), let before = radianceBefore else { return }
+            var after = snapshot
+            after["screenOutsideHitColdRGBSum"] = sample
+            radianceAfter = after
+            radiancePassed = sample[1]>0 && sample == radianceSignature &&
+                snapshot["checksum"] as? String == before["checksum"] as? String &&
+                snapshot["epoch"] as? UInt32 == before["epoch"] as? UInt32 &&
+                snapshot["valid"] as? Int == before["valid"] as? Int &&
+                snapshot["evictions"] as? Int == before["evictions"] as? Int
+            radianceReturnTime = seconds
+            radiancePhase = 4
+        default:
+            break
+        }
+        guard radiancePhase == 4, !radianceEdited, seconds-radianceReturnTime >= 2, let world else { return }
         let emitter = Cell(0,39,-5)
         guard world.read(emitter) == .lamp else { return }
         world.change(emitter,.air)
@@ -160,22 +216,29 @@ final class Game: ObservableObject {
         radianceRows.append(row)
         if thermal == .critical || thermal == .serious {
             finishRadiance("thermal_limit")
-        } else if seconds >= 120 {
+        } else if radiancePhase == 4 && seconds-radianceReturnTime >= 12 {
             finishRadiance("completed")
+        } else if seconds >= 180 {
+            finishRadiance("audit_timeout")
         }
     }
     private func finishRadiance(_ reason: String) {
         guard measuringRadiance, radianceReport == nil else { return }
         let file = folder.appendingPathComponent("medaLightRT-Radiance-"+UUID().uuidString+".json")
         do {
-            let report: [String: Any] = [
-                "schema": 1, "device": device?.name ?? "Unavailable", "os": UIDevice.current.systemVersion,
+            var report: [String: Any] = [
+                "schema": 2, "device": device?.name ?? "Unavailable", "os": UIDevice.current.systemVersion,
                 "build": Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "Unavailable",
                 "version": Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "Unavailable",
                 "scene": "Observatory seed 1", "completion": reason,
-                "scheduledEmissiveRemovalSeconds": 75, "emitterRemoved": radianceEdited,
+                "minimumSweeps": RadianceGrid.auditMinimumSweeps, "minimumValidFraction": 0.75,
+                "turnSeconds": CameraProbe.radianceTurnDuration, "editDelayAfterReturnSeconds": 2,
+                "emitterRemoved": radianceEdited,
                 "samples": radianceRows
             ]
+            report["beforeTurn"] = radianceBefore
+            report["afterTurn"] = radianceAfter
+            report["cacheSurvivedExactPoseReturn"] = radiancePassed
             try JSONSerialization.data(withJSONObject:report, options:[.prettyPrinted,.sortedKeys]).write(to:file,options:.atomic)
             radianceReport = file
             note("Radiance validation report saved.")

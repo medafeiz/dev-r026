@@ -18,7 +18,7 @@ readkey() { plutil -extract "$1" raw -o - "$plist"; }
 test "$(readkey CFBundleIdentifier)" = com.medalightrt.app
 test "$(readkey CFBundleDisplayName)" = medaLightRT
 test "$(readkey CFBundleShortVersionString)" = 1.2
-test "$(readkey CFBundleVersion)" = 10
+test "$(readkey CFBundleVersion)" = 11
 if grep -Eq '(MEDALIGHT|EDITION) +/ +[0-9]+\.[0-9]+' App/MedalightRTApp.swift; then
     echo "Version labels must use AppVersion.display" >&2
     exit 1

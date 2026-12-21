@@ -95,6 +95,15 @@ struct CameraProbe {
         p.pitch = -0.16-0.22*sin(angle)
         return p
     }
+
+    static let radianceTurnDuration = 8.0
+    static func radiancePose(turnElapsed: Double) -> Player {
+        var p = pose(0)
+        if turnElapsed > 0 && turnElapsed < radianceTurnDuration {
+            p.yaw += Float(turnElapsed/radianceTurnDuration)*2*Float.pi
+        }
+        return p
+    }
 }
 
 struct TemporalVariance {

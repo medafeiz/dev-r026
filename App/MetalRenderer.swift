@@ -620,8 +620,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         var f = uniform
         #if !targetEnvironment(simulator)
         let radiance = cacheActive ? p.radiance : nil
-        let sampleScene = radiance?.samplingScene == false &&
-            (game.options.debug || game.measuringRadiance) && index%61 == 0
+        let audit = game.measuringRadiance
+        let phase = audit ? game.radiancePhase : -1
+        let sampleScene = radiance?.storage != nil && radiance?.samplingScene == false &&
+            ((audit && radiance?.sceneSample?.phase != phase) || (game.options.debug && index%15 == 0))
         #endif
         p.animate(Double(f.sky.z))
         // Only raster needs the first opaque surface behind a medium. Reuse
@@ -629,7 +631,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         for layer in 0..<3 {
             let shadow = layer==0, behind = layer==1
             if behind && o.rt { continue }
-            if shadow && f.sun.w<=0 { continue }
+            if shadow && (f.sun.w<=0 || game.measuringRadiance) { continue }
             let pass = MTLRenderPassDescriptor()
             pass.depthAttachment.texture = shadow ? t.shadow : t.depth
             pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = behind ? .dontCare : .store
@@ -658,7 +660,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let sample = cache != nil && sampleScene
             if sample, let cache {
                 let clear = try checked(cb.makeBlitCommandEncoder())
-                clear.fill(buffer:cache.sceneCounters,range:0..<16,value:0)
+                clear.fill(buffer:cache.sceneCounters,range:0..<32,value:0)
                 clear.endEncoding()
             }
             var measure: UInt32 = o.rt && !photons && p.measurement != nil && DiffuseMeasurement.countsRays(index) ? 1 : 0
@@ -695,11 +697,18 @@ final class Renderer: NSObject, MTKViewDelegate {
                 if !photons {
                     enc.setBytes(&measure,length:4,index:5)
                     let storage = cache?.storage
-                    var settings = SIMD2<UInt32>(storage == nil ? 0 : (cache?.epoch ?? 0),sample ? 1 : 0)
-                    enc.setBuffer(storage?.addresses ?? p.map,offset:0,index:6)
-                    enc.setBuffer(storage?.values ?? p.map,offset:0,index:7)
-                    enc.setBytes(&settings,length:MemoryLayout<SIMD2<UInt32>>.stride,index:8)
-                    enc.setBuffer(cache?.sceneCounters ?? p.map,offset:0,index:9)
+                    var settings = SIMD4<UInt32>(storage == nil ? 0 : (cache?.epoch ?? 0),sample ? 1 : 0,audit ? 1 : 0,0)
+                    if let storage {
+                        enc.setBuffer(storage.addresses,offset:0,index:6)
+                        enc.setBuffer(storage.values,offset:0,index:7)
+                    } else {
+                        var emptyAddress: UInt32 = 0
+                        var emptySample = (V4.zero,V4.zero,V4.zero)
+                        enc.setBytes(&emptyAddress,length:4,index:6)
+                        enc.setBytes(&emptySample,length:RadianceGrid.sampleStride,index:7)
+                    }
+                    enc.setBytes(&settings,length:MemoryLayout<SIMD4<UInt32>>.stride,index:8)
+                    enc.setBuffer(try checked(p.radiance).sceneCounters,offset:0,index:9)
                 }
                 p.geometry.declareSceneReads(enc)
             }
@@ -749,7 +758,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         try run(p.post,[t.history[i],t.guides[i],t.motion,dest,t.local,t.modulation])
         if !t.auxiliary.isEmpty { try run(p.guides,[p.atlas,t.depth,t.codes]+t.auxiliary) }
         #if !targetEnvironment(simulator)
-        if sampleScene { radiance?.sampleScene(cb) }
+        if sampleScene { radiance?.sampleScene(cb,frame:index,phase:phase) }
         #endif
     }
     #if !targetEnvironment(simulator)
@@ -757,7 +766,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                                 now: Double, cap: Int, rate: Int) throws {
         guard let cache = p.radiance, let storage = cache.storage, let scene = p.geometry.scene else { return }
         let frameBudget = 1000 / Double(max(cap,30))
-        let demand = gpuMS + fxMS + interpMS
+        // These latest command-buffer spans can overlap and can be from
+        // different frames. Their maximum is a pressure signal only.
+        let demand = max(gpuMS,max(fxMS,interpMS))
         let load = demand > frameBudget*1.25 ? 3 : demand > frameBudget ? 2 :
             (demand > frameBudget*0.8 || (cache.lastGPU ?? 0) > 1.5 ? 1 : 0)
         let thermal = ProcessInfo.processInfo.thermalState
@@ -1165,9 +1176,19 @@ final class Renderer: NSObject, MTKViewDelegate {
                 warmed = cold && probeClock.seconds != nil
                 if warmed { game.record("T15 reference terrain resident · starting camera timer") }
                 let elapsed = probeClock.seconds ?? 0
-                if game.measuringRadiance { game.radianceStep(elapsed) }
+                #if !targetEnvironment(simulator)
+                if game.measuringRadiance, let cache = p.radiance, probeClock.seconds != nil {
+                    let sample = cache.sceneSample
+                    game.radianceStep(elapsed,
+                        converged:RadianceGrid.auditConverged(valid:cache.occupied,slots:cache.storage?.samples ?? 0,
+                                                            sweeps:cache.sweeps),
+                        sample:sample?.phase == game.radiancePhase ? sample?.auditSignature : nil,
+                        snapshot:{ cache.auditSnapshot() })
+                }
+                #endif
                 if !game.measuringField {
-                    stateForView.player = game.measuringDiffuse ? CameraProbe.diffusePose(elapsed) : CameraProbe.pose(elapsed)
+                    if game.measuringRadiance { stateForView.player = game.radiancePose(elapsed) }
+                    else { stateForView.player = game.measuringDiffuse ? CameraProbe.diffusePose(elapsed) : CameraProbe.pose(elapsed) }
                     eye = stateForView.player.camera(world.read)
                 }
             }
@@ -1187,11 +1208,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let affected = RadianceGrid.affected(uniform.edit,
                                                       transportReach:2*uniform.gi.w+max(48,uniform.effects.y))
                 cache.prepare(world,device:device,now:now,pressure:game.pressure,tier:o.radianceCapacityMiB ?? 512,
-                              geometryChanged:affected,sun:uniform.sun,
+                              topologyChanged:RadianceGrid.affected(world.invalidation,transportReach:0),
+                              relight:affected,sun:uniform.sun,
                               sky:V4(uniform.sky.w,uniform.weather.w,uniform.gi.w,
                                      uniform.atmosphere.w+2*uniform.solar.w+4*uniform.eye.w+8*uniform.previous.w),
                               lights:world.lights)
                 if epoch != cache.epoch { uniform.edit = V4(0,36,0,250) }
+                if cache.storage != nil { uniform.gi.z = 4 }
             } else { p.radiance?.release() }
             #endif
             var camera = viewState
@@ -1248,7 +1271,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             try present(actual,view,p,uniform,generated:false)
             #endif
             #if !targetEnvironment(simulator)
-            if cacheActive {
+            if cacheActive && !game.radianceFrozen {
                 try updateRadiance(p,t,uniform,world.lights,now:now,cap:cap,rate:o.radianceRate ?? 0)
             }
             #endif
@@ -1299,22 +1322,24 @@ final class Renderer: NSObject, MTKViewDelegate {
                     let allocated = cache.storage?.bytes ?? 0
                     let possible = cache.storage?.samples ?? 0
                     let occupied = cache.occupied
-                    let hits = cache.sceneSample.map { UInt64($0.y)+UInt64($0.z) } ?? 0
-                    let hitRate = hits>0 ? Double(cache.sceneSample?.y ?? 0)/Double(hits) : nil
+                    let sample = cache.sceneSample
+                    let hitRate = sample?.hitRate
                     let rate = hitRate.map { String(format:"%.1f%%",100*$0) } ?? "waiting"
                     let update = cache.lastGPU.map { String(format:"%.2f ms",$0) } ?? "waiting"
-                    let intersections = cache.sceneSample.map { String($0.x) } ?? "waiting"
                     let frameTimes = metrics.realFrameTimes
                     let timing = frameTimes.map { String(format:"Frame avg %.1f, P95 %.1f ms", $0.x,$0.y) } ?? "Waiting for frame times"
                     cacheInfo = "\n\(timing)\nGI update \(update) · \(String(format:"%.1f",hz)) Hz" +
                         " · \(allocated>>10) KiB allocated · \(occupied*RadianceGrid.sampleStride>>10) KiB occupied" +
                         " · coverage \(occupied)/\(possible) · hits \(rate)" +
-                        "\nSampled RT intersections \(intersections) · footprint \(cache.footprint>>20) MiB · headroom \(cache.available>>20) MiB"
-                    if game.measuringRadiance, let seconds = probeClock.seconds {
+                        "\nFootprint \(cache.footprint>>20) MiB · headroom \(cache.available>>20) MiB"
+                    if game.measuringRadiance {
+                        let seconds = probeClock.seconds ?? 0
                         var row: [String: Any] = [
                             "seconds": seconds, "renderedFPS": Double(rendered)/elapsed, "presentedFPS": Double(shown)/elapsed,
-                            "generatedFPS": Double(generated)/elapsed, "sceneGPUms": gpuMS, "scaleGPUms": fxMS,
-                            "interpolationGPUms": interpMS, "cacheUpdateHz": hz, "cacheEpoch": cache.epoch,
+                            "generatedFPS": Double(generated)/elapsed, "sceneCommandGPUms": gpuMS, "scaleCommandGPUms": fxMS,
+                            "interpolationCommandGPUms": interpMS, "cacheUpdateHz": hz, "cacheEpoch": cache.epoch,
+                            "phase": game.radiancePhase, "coverageSweeps": cache.sweeps, "cacheEvictions": cache.evictions,
+                            "lastCacheReset": cache.lastReset,
                             "cacheAllocatedBytes": allocated, "cacheValidSamples": occupied, "cacheSampleSlots": possible,
                             "geometryVerifiedProbeUpdates": cache.verified, "rejectedProbeUpdates": cache.rejected,
                             "probeUpdatesWithSecondSegmentLight": cache.secondBounce, "sampledUpdateIntersections": cache.rays,
@@ -1323,8 +1348,16 @@ final class Renderer: NSObject, MTKViewDelegate {
                             "emitterRemoved": game.radianceEdited
                         ]
                         row["cacheHitRateSample"] = hitRate
-                        row["sceneIntersectionsSample"] = cache.sceneSample?.x
-                        row["cacheUpdateGPUms"] = cache.lastGPU
+                        row["lookupFrame"] = sample?.frame
+                        row["lookupFrameAge"] = sample.map { index-$0.frame }
+                        row["lookupPhase"] = sample?.phase
+                        row["lookupEpoch"] = sample?.epoch
+                        row["lookupValidAtSubmission"] = sample?.validAtSubmission
+                        row["lookupHits"] = sample?.hits
+                        row["lookupMappedCold"] = sample?.cold
+                        row["lookupUnmapped"] = sample?.outside
+                        row["lookupFallbackPaths"] = sample?.fallback
+                        row["cacheUpdateCommandGPUms"] = cache.lastGPU
                         row["realFrameAverageMs"] = frameTimes?.x
                         row["realFrameP95Ms"] = frameTimes?.y
                         game.recordRadiance(row,seconds:seconds,thermal:state)
@@ -1354,7 +1387,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                     notices.append(label+" · GI \(o.giSPP) spp")
                 }
                 if !world.message.isEmpty { notices.append(world.message) }
-                let phase = game.measuring ? probeClock.phase+"\n" : ""
+                let auditPhases = ["Converging static cache","Capturing baseline","Rotating 360°","Verifying original pose","Checking lighting edit"]
+                let phase = game.measuringRadiance ? auditPhases[game.radiancePhase]+"\n" :
+                    (game.measuring ? probeClock.phase+"\n" : "")
                 game.stats = phase+info; game.warning = notices.joined(separator:" · ")
                 if game.options.debug {
                     #if targetEnvironment(simulator)
@@ -1365,7 +1400,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                     game.record(game.stats+"\n"+counters+"\n"+metrics.summary+"\n"+metrics.timings+"\n"+game.warning)
                 }
                 let budget = 1000/Double(cap)
-                let work = gpuMS+fxMS+interpMS
+                let work = cacheActive ? max(gpuMS,max(fxMS,interpMS)) : gpuMS+fxMS+interpMS
                 if work>budget*1.08 { adaptive = min(2,adaptive+1) }
                 if work<budget*0.67 { adaptive = max(0,adaptive-1) }
                 start = now; rendered = 0; shown = 0; generated = 0

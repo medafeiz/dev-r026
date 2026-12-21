@@ -10,6 +10,10 @@ enum RadianceGrid {
     static let tiersMiB = [256, 512, 1024, 1536, 2048, 3072, 4096]
     static let rates = [0, 1, 2, 5, 10, 15, 30]
     static let tiles = [Tile(-1,-1), Tile(-1,0), Tile(0,-1), Tile(0,0)]
+    static let auditMinimumSweeps = 2
+    static func auditConverged(valid: Int, slots: Int, sweeps: Int) -> Bool {
+        slots > 0 && sweeps >= auditMinimumSweeps && valid * 4 >= slots * 3
+    }
 
     static func index(_ receiver: Cell, _ face: Int) -> Int? {
         let p = receiver &- origin

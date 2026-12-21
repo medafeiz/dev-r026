@@ -5,6 +5,17 @@ import os
 import simd
 
 final class RadianceCache {
+    struct SceneSample {
+        let frame, phase, validAtSubmission: Int
+        let epoch: UInt32
+        let outside, hits, cold, fallback: UInt32
+        let rgbSum: SIMD3<UInt32>
+        var hitRate: Double? {
+            let total = UInt64(hits)+UInt64(cold)
+            return total == 0 ? nil : Double(hits)/Double(total)
+        }
+        var auditSignature: [UInt32] { [outside,hits,cold,rgbSum.x,rgbSum.y,rgbSum.z] }
+    }
     struct Storage {
         let addresses, jobs, values: MTLBuffer
         let samples: Int
@@ -25,9 +36,12 @@ final class RadianceCache {
     private(set) var rejected = 0
     private(set) var secondBounce = 0
     private(set) var rays = 0
-    private(set) var sceneSample: SIMD4<UInt32>?
+    private(set) var sceneSample: SceneSample?
     private(set) var samplingScene = false
     private(set) var inFlight = false
+    private(set) var sweeps = 0
+    private(set) var evictions = 0
+    private(set) var lastReset = "uninitialized"
     private var cursor = 0
     private var next = 0.0
     private var nextMemory = 0.0
@@ -42,26 +56,33 @@ final class RadianceCache {
     init(_ device: MTLDevice, _ pipeline: MTLComputePipelineState) throws {
         self.pipeline = pipeline
         counters = try checked(device.makeBuffer(length: 32, options: .storageModeShared))
-        sceneCounters = try checked(device.makeBuffer(length: 16, options: .storageModeShared))
+        sceneCounters = try checked(device.makeBuffer(length: 32, options: .storageModeShared))
         counters.label = "GI update counters"
     }
 
-    func invalidate() {
+    func invalidate(_ reason: String) {
         // Float metadata carries the epoch exactly. Retire storage at wrap.
         if epoch == 0x00ff_ffff { storage = nil; epoch = 0 }
         epoch += 1
         cursor = 0
         occupied = 0
+        sweeps = 0
+        sceneSample = nil
+        lastGPU = nil
+        lastReset = reason
         next = 0
     }
 
-    func release() {
-        if storage != nil { invalidate() }
+    func release(_ reason: String = "inactive") {
+        if storage != nil {
+            evictions += 1
+            invalidate(reason)
+        }
         storage = nil
     }
 
     func releaseForPressure(now: Double) {
-        release()
+        release("memory_pressure")
         recovery = now + 10
     }
 
@@ -84,9 +105,9 @@ final class RadianceCache {
     }
 
     func prepare(_ world: World, device: MTLDevice, now: Double, pressure: Bool, tier: Int,
-                 geometryChanged: Bool, sun: SIMD4<Float>, sky: SIMD4<Float>, lights: [SceneEmitter]) {
+                 topologyChanged: Bool, relight: Bool, sun: SIMD4<Float>, sky: SIMD4<Float>, lights: [SceneEmitter]) {
         if self.world !== world {
-            release()
+            release("world_changed")
             self.world = world
             light = nil
             environment = nil
@@ -97,7 +118,7 @@ final class RadianceCache {
             releaseForPressure(now: now)
             return
         }
-        if geometryChanged { release() }
+        if topologyChanged { release("room_geometry_changed") }
         let previousLight = light
         let previousSky = environment
         // The four explicit emitter slots may reorder with the view. Compare
@@ -112,8 +133,10 @@ final class RadianceCache {
                 (sun.w > 0.08 && simd_distance(V3($0.x,$0.y,$0.z), V3(sun.x,sun.y,sun.z)) > 0.18)
         } ?? true
         let skyChanged = previousSky.map { abs($0.x - sky.x) > 0.10 || abs($0.y - sky.y) > 0.10 } ?? true
-        if settingsChanged || lightChanged || skyChanged || !sameSources {
-            invalidate()
+        if relight || settingsChanged || lightChanged || skyChanged || !sameSources {
+            if !topologyChanged || storage != nil {
+                invalidate(relight ? "transport_influence_changed" : "lighting_changed")
+            }
             light = sun
             environment = sky
             sources = Array(used)
@@ -172,15 +195,53 @@ final class RadianceCache {
         return (cursor, count)
     }
 
-    func sampleScene(_ cb: MTLCommandBuffer) {
+    func sampleScene(_ cb: MTLCommandBuffer, frame: Int, phase: Int) {
         samplingScene = true
+        let submittedEpoch = epoch, valid = occupied
         cb.addCompletedHandler { [weak self, sceneCounters] command in
-            let sample = command.status == .completed ? sceneCounters.contents().load(as: SIMD4<UInt32>.self) : nil
+            let totals = sceneCounters.contents().load(as: SIMD4<UInt32>.self)
+            let rgb = sceneCounters.contents().advanced(by:16).load(as: SIMD4<UInt32>.self)
+            let sample = SceneSample(frame:frame,phase:phase,validAtSubmission:valid,epoch:submittedEpoch,
+                                     outside:totals.x,hits:totals.y,cold:totals.z,fallback:totals.w,
+                                     rgbSum:SIMD3(rgb.x,rgb.y,rgb.z))
             DispatchQueue.main.async {
-                self?.sceneSample = sample
-                self?.samplingScene = false
+                guard let self else { return }
+                self.samplingScene = false
+                if command.status == .completed && self.epoch == submittedEpoch { self.sceneSample = sample }
             }
         }
+    }
+
+    // Updates are frozen and all previous writes completed before this read.
+    // Rendering may still read the same shared storage.
+    func auditSnapshot() -> [String: Any]? {
+        guard !inFlight, let storage else { return nil }
+        let values = storage.values.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        let jobs = storage.jobs.contents().assumingMemoryBound(to: SIMD4<Int32>.self)
+        var checksum: UInt64 = 14695981039346656037
+        var valid = 0
+        var keys = [[String: Any]]()
+        let stride = max(1,storage.samples/12)
+        for i in 0..<storage.samples {
+            let total = values[i*3], normal = values[i*3+1]
+            guard normal.w == Float(epoch), total.w > 0 else { continue }
+            valid += 1
+            let job = jobs[i/4]
+            let first = values[i*3+2]
+            checksum = (checksum ^ UInt64(i%4)) &* 1099511628211
+            for j in 0..<4 {
+                checksum = (checksum ^ UInt64(UInt32(bitPattern:job[j]))) &* 1099511628211
+                checksum = (checksum ^ UInt64(total[j].bitPattern)) &* 1099511628211
+                checksum = (checksum ^ UInt64(first[j].bitPattern)) &* 1099511628211
+                checksum = (checksum ^ UInt64(normal[j].bitPattern)) &* 1099511628211
+            }
+            if i%stride == 0 {
+                keys.append(["cell":[job.x,job.y,job.z],"face":job.w&7,"material":job.w>>3,"tap":i%4,
+                             "samples":total.w,"total":[total.x,total.y,total.z],"first":[first.x,first.y,first.z]])
+            }
+        }
+        return ["epoch":epoch,"valid":valid,"evictions":evictions,
+                "checksum":String(checksum,radix:16),"samples":keys]
     }
 
     func submit(_ cb: MTLCommandBuffer, now: Double, hz: Int, first: Int, count: Int) {
@@ -198,13 +259,14 @@ final class RadianceCache {
                 self.inFlight = false
                 guard submittedEpoch == self.epoch else { return }
                 guard done else {
-                    self.release()
+                    self.release("update_failed")
                     self.recovery = now + 10
                     return
                 }
                 self.cursor = (first + count) % storage.samples
+                if self.cursor == 0 { self.sweeps += 1 }
                 self.lastGPU = elapsed > 0 ? elapsed * 1000 : nil
-                self.occupied = min(storage.samples, self.occupied + Int(result.x))
+                self.occupied = limited(self.occupied + Int(result.x) - Int(transport.y),0,storage.samples)
                 self.verified += Int(result.y)
                 self.rejected += Int(result.z)
                 self.secondBounce += Int(result.w)

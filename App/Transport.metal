@@ -183,6 +183,7 @@ DiffusePath diffuseTrace(Surface s,float3 wo,Scene scene,Atlas atlas,depth2d<flo
 // The Swift address table contains one-based pages for exposed opaque
 // faces. Four quadrature points on each face carry its directional
 // irradiance (cosine-weighted about the stored shading normal).
+// Alpha: positive hit, negative resident-but-cold, zero outside the cache.
 float4 cachedDiffuse(Hit hit,Surface s,float3 wo,Atlas atlas) {
     uint face=hit.code&7u;
     if(atlas.radianceEpoch==0 || face>=6 || (hit.code&(524288u|4194304u)) ||
@@ -200,13 +201,13 @@ float4 cachedDiffuse(Hit hit,Surface s,float3 wo,Atlas atlas) {
         RadianceSample probe=atlas.radiance[(page-1)*4+tap];
         if(uint(probe.normal.w)!=atlas.radianceEpoch ||
            uint(probe.first.w)!=(hit.code&2047u) || probe.total.w<1 ||
-           dot(probe.normal.xyz,s.n)<0.96f) continue;
+           dot(probe.normal.xyz,s.axis)<0.999f) continue;
         float2 weights=1-abs(fraction-float2(tap&1u,tap>>1u));
         float w=weights.x*weights.y;
         sum+=w*float4(probe.total.rgb,1);
     }
-    if(sum.w<0.25f) return 0;
-    return float4(sum.rgb/sum.w*(1-fresnel(f0(s),dot(s.n,wo))),1);
+    if(sum.w<0.25f) return float4(0,0,0,-1);
+    return float4(sum.rgb/sum.w*(1-fresnel(f0(s),dot(s.axis,wo))),1);
 }
 
 kernel void updateRadiance(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]],
@@ -229,15 +230,21 @@ kernel void updateRadiance(constant Frame &f [[buffer(0)]], Scene scene [[buffer
     Hit hit=trace(scene,atlas,point+n*0.03125f,-n,0.0625f);
     if((hit.code&2047u)!=expected || (hit.code&(524288u|4194304u)) ||
        abs(hit.t-0.03125f)>0.001f) {
+        if(samples[i].normal.w==float(batch.y) && samples[i].total.w>0)
+            atomic_fetch_add_explicit(counts+5,1u,memory_order_relaxed);
         samples[i].total=0;
         atomic_fetch_add_explicit(counts+2,1u,memory_order_relaxed);
         return;
     }
     Surface surface=material(hit,n,atlas,f);
+    // Use the same world-space geometric hemisphere for all samples on
+    // this face. Texture filtering at the viewing angle cannot change it.
+    surface.n=n;
     RadianceSample old=samples[i];
     bool fresh=uint(old.normal.w)!=batch.y || old.total.w<1 || uint(old.first.w)!=expected;
     uint seed=(i+1u)*174763u^(batch.z+1u)*127819u;
-    float2 pair=float2(rnd(seed),rnd(seed));
+    float2 pair;
+    pair.x=rnd(seed); pair.y=rnd(seed);
     DiffusePath path=diffuseTrace(surface,surface.n,scene,atlas,shadow,f,seed,true,pair);
     float count=fresh ? 1.f : min(old.total.w+1.f,32.f);
     float3 total=clamp(path.total,0.f,64.f);
@@ -284,6 +291,7 @@ float3 secondaryRadiance(Hit hit,Surface s,float3 wo,Scene scene,Atlas atlas,dep
     if(f.limits.x<=0) return c;
     float4 cached=cachedDiffuse(hit,s,wo,atlas);
     if(cached.w>0) return c+f.limits.x*diffuse(s)*cached.rgb;
+    if(cached.w<0) return c;
     uint indirectSeed=seed^0xf719365bu;
     return c+f.limits.x*diffuseTrace(s,wo,scene,atlas,shadow,f,indirectSeed,false,float2(0)).total;
 }
@@ -465,7 +473,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
                      constant uint &measure [[buffer(5)]],
                      const device uint *cacheAddresses [[buffer(6)]],
                      const device RadianceSample *cache [[buffer(7)]],
-                     constant uint2 &cacheSettings [[buffer(8)]],
+                     constant uint4 &cacheSettings [[buffer(8)]],
                      device atomic_uint *cacheDiagnostics [[buffer(9)]],
                      constant uint *faces [[buffer(4)]],
                      constant Emitter *lights [[buffer(3)]],
@@ -489,7 +497,10 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
     atlas.radianceAddresses=cacheAddresses;
     atlas.radiance=cache;
     atlas.radianceEpoch=cacheSettings.x;
-    if(cacheSettings.y!=0) atlas.intersectionCount=cacheDiagnostics;
+    // Sparse fixed pixel lattice. No global atomic per ray and no phase
+    // change between the two exact-pose audit captures.
+    bool sampleCache=cacheSettings.y!=0 && all((tid&7u)==2u);
+    bool audit=cacheSettings.z!=0;
     if(measure!=0) atlas.giCounts=map+262144;
     // Dynamic fragments and the outer raster horizon retain their primary depth.
     if(f.params.w>0 && (code&(524288u|4194304u))==0) h=trace(scene,atlas,f.eye.xyz,d,f.medium.w*1.5);
@@ -512,10 +523,10 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         uint seed=pixel;
         uint giSeed=pixel+uint(f.params.x)*127819u;
         Surface s=material(h,-d,atlas,f);
-        c=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
+        if(!audit) c=lighting(s,-d,scene,atlas,shadow,f,seed,true,false);
         float4 diffuseConfig=f.gi;
         diffuseConfig.y=peripheralRate(uv,f.gi.y,f.lamp.z>0);
-        float4 volume=cloudSegment(f.eye.xyz,d,h.t,f);
+        float4 volume=audit ? float4(0,0,0,1) : cloudSegment(f.eye.xyz,d,h.t,f);
         float3 cameraWeight=volume.a*exp(-absorption(uint(f.medium.z))*h.t)*(1-atmosphericLoss(h,f));
         albedo=diffuse(s)*cameraWeight;
         uint m=uint(f.medium.z);
@@ -529,15 +540,37 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
         int ng=0;
         if((mask&1u) && f.gi.x>0) {
             float4 cached=cachedDiffuse(h,s,-d,atlas);
-            if(cacheSettings.y!=0)
-                atomic_fetch_add_explicit(cacheDiagnostics+(cached.w>0 ? 1 : 2),1u,memory_order_relaxed);
+            if(sampleCache)
+                atomic_fetch_add_explicit(cacheDiagnostics+(cached.w>0 ? 1 : cached.w<0 ? 2 : 0),
+                                          1u,memory_order_relaxed);
             if(cached.w>0) {
-                c+=f.limits.x*albedo*cached.rgb;
+                float3 indirect=albedo*cached.rgb;
+                if(sampleCache) {
+                    uint3 rgb=uint3(round(clamp(indirect,0.f,64.f)*256));
+                    for(uint j=0;j<3;j++)
+                        atomic_fetch_add_explicit(cacheDiagnostics+4+j,rgb[j],memory_order_relaxed);
+                }
+                c+=f.limits.x*indirect;
                 mask&=~1u;
-            } else {
+            } else if(!audit) {
                 start=diffuseSequence(diffuseConfig,tid,uint(f.params.x));
-                ng=freshBudget(diffuseConfig,tid,code,z,rasterPoint,f,codes,depth,history,guides,start);
+                if(cacheSettings.x!=0) {
+                    // The resolve uses this same lattice. Do not promote
+                    // every mismatched silhouette into an extra ray path.
+                    ng=all(tid==sampleOwner(diffuseConfig,tid,uint(f.params.x))) ? 1 : 0;
+                } else {
+                    ng=freshBudget(diffuseConfig,tid,code,z,rasterPoint,f,codes,depth,history,guides,start);
+                }
+                if(sampleCache && ng>0)
+                    atomic_fetch_add_explicit(cacheDiagnostics+3,uint(ng),memory_order_relaxed);
             }
+        }
+        if(audit) {
+            raw.write(float4(clamp(c,0.f,64.f),0),tid);
+            gi.write(float4(0),tid);
+            spec.write(float4(0),tid);
+            modulation.write(float4(0),tid);
+            return;
         }
         if(ng>0) {
             if(atlas.giCounts) atomic_fetch_add_explicit(atlas.giCounts+4,1u,memory_order_relaxed);
@@ -578,7 +611,7 @@ kernel void transport(constant Frame &f [[buffer(0)]], Scene scene [[buffer(1)]]
             else c+=s.color*(0.12f*f.sky.w);
         }
         c=volume.rgb+volume.a*finish(c,h,d,f,shadow);
-    } else { c=haze(skyLight(d,f,true),uint(f.medium.z),18,f); }
+    } else if(!audit) { c=haze(skyLight(d,f,true),uint(f.medium.z),18,f); }
     raw.write(float4(clamp(c,0.f,64.f),float(mask)),tid);
     gi.write(clamp(g,0.f,64.f),tid);
     spec.write(clamp(r,0.f,64.f),tid);
