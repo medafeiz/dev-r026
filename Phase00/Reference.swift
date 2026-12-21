@@ -29,6 +29,17 @@ func reference(_ w: World, _ r: Probe) -> [V] {
     return hits.isEmpty ? [.zero] : hits
 }
 
+// Same hit, distance and material remain mandatory. Only a pair of
+// independently verified nearest exposed normals can resolve an edge.
+func edgeAgreement(_ w: World,_ ray: Probe,_ a: V,_ b: V) -> Bool {
+    guard a.w == 1 && b.w == 1 && a.z == b.z && a.y != b.y &&
+          abs(a.x-b.x) <= 0.0005 else { return false }
+    let candidates = reference(w,ray)
+    return [a,b].allSatisfy { hit in
+        candidates.contains { $0.w == 1 && $0.y == hit.y && $0.z == hit.z && abs($0.x-hit.x) <= 0.0005 }
+    }
+}
+
 func probes(_ w: World) -> [Probe] {
     let n = Float(w.n), c = n/2
     var list = [Probe(F(c+0.5,c+2.5,c+0.5),F(0,-1,0)),

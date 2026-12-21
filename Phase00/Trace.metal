@@ -139,6 +139,34 @@ inline float4 traceRay(uint mode, device const uint4 *, device const uchar *cell
             float3 point=o+t*d;
             cell=clamp(int3(select(floor(point),ceil(point)-1.f,d<0)),low,low+int(span)-1);
             cell=select(cell,edge+min(stepDir,int3(0)),times==t);
+            // A brick exit can coincide with a unit plane on another axis.
+            float3 plane=round(point);
+            bool3 tied=(plane-o)*inv==t; // parallel inv is zero and t is positive
+            cell=select(cell,int3(plane)+min(stepDir,int3(0)),tied);
+            times=select(times,float3(t),tied);
+        }
+        // A closed surface can be touched without entering the diagonal
+        // cell. Enumerate incident cells only at simultaneous plane events.
+        uint mask=uint(times.x==t) | (uint(times.y==t)<<1) | (uint(times.z==t)<<2);
+        if ((mask & (mask-1u))!=0u) {
+            int3 prior=cell-select(int3(0),stepDir,times==t);
+            for (uint subset=1;subset<=mask;subset++) {
+                if ((subset & mask)!=subset) continue;
+                int3 q=prior+select(int3(0),stepDir,(uint3(1,2,4)&subset)!=0u);
+                uint value=0;
+                if (all(q>=0) && all(q<int(n))) value=cells[offset3(uint3(q),n)];
+                if ((value==0)==(previous==0)) continue;
+                if (visibility) return float4(0,0,0,1);
+                // Removing one bit gives an earlier, opposite-occupancy
+                // neighbor, so the returned face is necessarily exposed.
+                uint k=(subset&1u) ? 0u : ((subset&2u) ? 1u : 2u);
+                if (previous) {
+                    q[k]-=stepDir[k];
+                    value=cells[offset3(uint3(q),n)];
+                }
+                bool positive=(d[k]<0)!=(previous!=0);
+                return float4(t,float(2*k+uint(positive)),float(value),1);
+            }
         }
     }
     return 0;

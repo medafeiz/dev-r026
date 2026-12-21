@@ -27,6 +27,7 @@ struct Row: Codable {
     var maxRGBError = 0.0, meanRGBError = 0.0
     var differentPixels = 0
     var probesPassed = 0
+    var verifiedEdgeTies = 0
 }
 
 struct Report: Encodable {
@@ -145,7 +146,10 @@ final class Benchmark {
                         }
                         if p.run.x <= 4 {
                             if !match(v,a,p.run.x) {
-                                throw Failure("\(label) \(backends[b]) pixel \(i) \(v) vs A \(a)")
+                                guard p.run.x != 2, edgeAgreement(w,try gpu.readProbe(i),v,a) else {
+                                    throw Failure("\(label) \(backends[b]) pixel \(i) \(v) vs A \(a)")
+                                }
+                                result.verifiedEdgeTies += 1
                             }
                             rays += 1
                         } else {

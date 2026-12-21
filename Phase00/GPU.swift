@@ -167,6 +167,20 @@ final class GPU {
         return cb
     }
 
+    // Only called on a validation discrepancy. Preserve the GPU-generated
+    // float bits rather than reimplementing camera or RNG math on the CPU.
+    func readProbe(_ index: Int) throws -> Probe {
+        let stride = MemoryLayout<Probe>.stride
+        let dst = try require(device.makeBuffer(length:stride,options:.storageModeShared))
+        let cb = try require(queue.makeCommandBuffer())
+        let blit = try require(cb.makeBlitCommandEncoder())
+        blit.copy(from:rays,sourceOffset:index*stride,to:dst,destinationOffset:0,size:stride)
+        blit.endEncoding()
+        cb.commit()
+        try finish(cb)
+        return dst.contents().load(as:Probe.self)
+    }
+
     func values(_ count: Int) -> UnsafeBufferPointer<V> {
         UnsafeBufferPointer(start:output.contents().assumingMemoryBound(to:V.self),count:count)
     }
